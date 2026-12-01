@@ -1,0 +1,45 @@
+{
+  "private": true,
+  "name": "volley-web",
+  "version": "0.0.0",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "imports": {
+    "#lib": "./src/lib",
+    "#lib/*": "./src/lib/*"
+  },
+  "scripts": {
+    "prepare": "svelte-kit sync",
+    "dev": "vite dev",
+    "dev:emulated": "firebase emulators:exec --config ../firebase.json --only auth,firestore --project demo-volley 'VITE_EMULATORS=1 vite dev --port 3001 --strictPort --bypass-lock'",
+    "export": "vite build",
+    "fmt": "biome check --write",
+    "lint": "svelte-kit sync && svelte-check --fail-on-warnings && biome check",
+    "test": "bun test tests/time.test.ts tests/auth-errors.test.ts",
+    "rules": "firebase emulators:exec --config ../firebase.json --only firestore --project demo-volley-rules 'bun test tests/rules.test.ts'",
+    "e2e": "playwright test -c e2e/playwright.config.ts",
+    "screens": "vite build && playwright test -c e2e/screens.config.ts"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.9",
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "@fontsource-variable/figtree": "^5.3.0",
+    "@fontsource/young-serif": "^5.3.0",
+    "@playwright/test": "^1.64.1",
+    "@sveltejs/adapter-static": "^4.0.0",
+    "@sveltejs/kit": "^3.1.0",
+    "@sveltejs/vite-plugin-svelte": "^7.3.1",
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/bun": "^1.4.4",
+    "@types/node": "^26.6.6",
+    "firebase": "^13.1.0",
+    "svelte": "^5.57.3",
+    "svelte-check": "^4.7.7",
+    "tailwindcss": "^4.3.3",
+    "typescript": "~6.0.3",
+    "vite": "^8.3.5"
+  }
+}

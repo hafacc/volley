@@ -1,0 +1,457 @@
+import { expect, type Page, test } from "@playwright/test";
+import {
+  ageLatestMessage,
+  deleteDocument,
+  documentCount,
+  readFields,
+  textedCode,
+} from "../emulators.ts";
+import { freshNumber, signIn } from "../fixtures.ts";
+
+function composer(page: Page) {
+  return page.getByRole("textbox", { name: "Message" });
+}
+
+function messages(page: Page) {
+  return page.getByRole("list", { name: "Messages" });
+}
+
+async function send(page: Page, text: string): Promise<void> {
+  await composer(page).fill(text);
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(messages(page)).toContainText(text);
+}
+
+/** Pick an item from the chat screen's options menu. */
+async function fromMenu(page: Page, item: string): Promise<void> {
+  await page.getByRole("button", { name: "Chat options" }).click();
+  await page.getByRole("menuitem", { name: item }).click();
+}
+
+async function choose(page: Page, setting: string, option: string) {
+  await page
+    .getByRole("group", { name: setting })
+    .getByText(option, { exact: true })
+    .click();
+}
+
+/** Create an invite from the chat list and return its URL. */
+async function makeLink(
+  page: Page,
+  title: string,
+  settings: [string, string][] = [],
+): Promise<string> {
+  await page.getByRole("button", { name: "Invite", exact: true }).click();
+  await page.getByLabel("Your name for this chat").fill(title);
+  for (const [setting, option] of settings) {
+    await choose(page, setting, option);
+  }
+  await page.getByRole("button", { name: "Create invite" }).click();
+  const shareLink = page.getByRole("textbox", { name: "Invite link" });
+  await expect(shareLink).toHaveValue(/\/join\/#[A-Za-z0-9]{20,}$/);
+  return shareLink.inputValue();
+}
+
+async function join(page: Page, url: string, title: string): Promise<void> {
+  await page.goto(url);
+  await page.getByLabel("Your name for this chat").fill(title);
+  await page.getByRole("button", { name: "Join chat" }).click();
+  await expect(page.getByRole("heading", { name: title })).toBeVisible();
+}
+
+test("two people volley from a link to the end of the chat", async ({
+  browser,
+}) => {
+  const alice = await (await browser.newContext()).newPage();
+  const bob = await (await browser.newContext()).newPage();
+  const carol = await (await browser.newContext()).newPage();
+  await signIn(alice, freshNumber());
+  await signIn(bob, freshNumber());
+  await signIn(carol, freshNumber());
+
+  const url = await makeLink(alice, "Bob from work", [
+    ["Message history", "1 hour"],
+  ]);
+  const chatId = url.split("#")[1];
+
+  // Join it, after seeing the settings.
+  await bob.goto(url);
+  const offered = bob.getByRole("definition");
+  await expect(offered).toHaveText(["1 hour", "5", "No limit"]);
+  await join(bob, url, "Alice from work");
+  await expect(
+    alice.getByRole("heading", { name: "Bob from work" }),
+  ).toBeVisible();
+  await expect(composer(alice)).toBeEnabled();
+
+  // A third person is shut out.
+  await carol.goto(url);
+  await expect(carol.getByText("This invite is taken.")).toBeVisible();
+
+  // Alternate, with the second message in a row refused.
+  await send(alice, "Hi! Pancakes or waffles?");
+  await expect(composer(alice)).toBeDisabled();
+  await expect(alice.getByTestId("turn")).toHaveText("Sent. Their turn.");
+  await expect(messages(bob)).toContainText("Pancakes or waffles?");
+  await expect(composer(bob)).toBeEnabled();
+  await send(bob, "Waffles, obviously.");
+  await expect(composer(bob)).toBeDisabled();
+  await expect(messages(alice)).toContainText("Waffles, obviously.");
+  await expect(composer(alice)).toBeEnabled();
+
+  // A proposal pauses sending for both, even the one whose turn it is.
+  await fromMenu(bob, "Change settings");
+  await choose(bob, "Time to read", "1 minute");
+  await bob.getByRole("button", { name: "Ask them" }).click();
+  await expect(
+    alice.getByRole("heading", { name: "They want to change the settings" }),
+  ).toBeVisible();
+  await expect(composer(alice)).toBeDisabled();
+  await expect(alice.getByTestId("turn")).toHaveText(
+    "Paused for a settings change",
+  );
+  await expect(composer(bob)).toBeDisabled();
+
+  // Accepting applies it and frees sending.
+  await alice.getByRole("button", { name: "Accept" }).click();
+  for (const page of [alice, bob]) {
+    await expect(page.getByTestId("settings")).toContainText(
+      "1 minute to read",
+    );
+  }
+  await expect(composer(alice)).toBeEnabled();
+  await send(alice, "New rules, then.");
+
+  // Bob opening it starts the one-minute clock, on both screens.
+  await expect(messages(bob)).toContainText("New rules, then.");
+  for (const page of [alice, bob]) {
+    await expect(
+      messages(page).locator("li", { hasText: "New rules, then." }),
+    ).toContainText(/Gone in \d+s/);
+  }
+
+  // Ending leaves a bare tombstone and kills the link for both. Deleting the
+  // messages is the cleanUpEnded function's, which these emulators don't run.
+  await fromMenu(alice, "End chat");
+  await alice.getByRole("button", { name: "End chat" }).click();
+  await expect(alice.getByText("No chats yet.")).toBeVisible();
+  await expect(bob.getByText("This chat has ended.")).toBeVisible();
+  await expect
+    .poll(async () => Object.keys(await readFields(`chats/${chatId}`)).sort())
+    .toEqual(["endedAt", "status"]);
+  await bob.goto("/");
+  await expect(bob.getByText("No chats yet.")).toBeVisible();
+  await bob.goto(url);
+  await expect(bob.getByText("This invite no longer works.")).toBeVisible();
+});
+
+test("the creator can cancel a link nobody has opened", async ({ browser }) => {
+  const alice = await (await browser.newContext()).newPage();
+  const bob = await (await browser.newContext()).newPage();
+  await signIn(alice, freshNumber());
+  await signIn(bob, freshNumber());
+  const url = await makeLink(alice, "Someone");
+  await alice.getByRole("button", { name: "Cancel invite" }).click();
+  await expect(alice.getByText("No chats yet.")).toBeVisible();
+  await bob.goto(url);
+  await expect(bob.getByText("This invite no longer works.")).toBeVisible();
+});
+
+test("an opened message disappears after its time to view and is deleted", async ({
+  browser,
+}) => {
+  const alice = await (await browser.newContext()).newPage();
+  const bob = await (await browser.newContext()).newPage();
+  await signIn(alice, freshNumber());
+  await signIn(bob, freshNumber());
+  const url = await makeLink(alice, "Quick one", [
+    ["Time to read", "10 seconds"],
+  ]);
+  const chatId = url.split("#")[1];
+  await join(bob, url, "Quick one");
+  await send(bob, "Blink and you miss it");
+  await expect(messages(alice)).toContainText(/Gone in \d+s/);
+  await expect(messages(alice)).not.toContainText("Blink and you miss it", {
+    timeout: 20_000,
+  });
+  await expect(messages(bob)).not.toContainText("Blink and you miss it");
+  await expect(messages(alice)).toContainText("Nothing left to read");
+  await expect
+    .poll(() => documentCount(`chats/${chatId}/messages`), { timeout: 20_000 })
+    .toBe(0);
+});
+
+test("max volleys keeps only the latest messages and deletes the rest", async ({
+  browser,
+}) => {
+  const alice = await (await browser.newContext()).newPage();
+  const bob = await (await browser.newContext()).newPage();
+  await signIn(alice, freshNumber());
+  await signIn(bob, freshNumber());
+  const url = await makeLink(alice, "Short memory", [["Messages kept", "1"]]);
+  const chatId = url.split("#")[1];
+  await join(bob, url, "Short memory");
+  await send(alice, "First serve");
+  await expect(
+    messages(bob).locator("li", { hasText: "First serve" }),
+  ).toContainText("Goes when the next message is sent");
+  await send(bob, "Return");
+  for (const page of [alice, bob]) {
+    await expect(messages(page)).toContainText("Return");
+    await expect(messages(page)).not.toContainText("First serve");
+  }
+  await expect.poll(() => documentCount(`chats/${chatId}/messages`)).toBe(1);
+});
+
+test("a member renames their private title from the chat's menu", async ({
+  browser,
+}) => {
+  const alice = await (await browser.newContext()).newPage();
+  const bob = await (await browser.newContext()).newPage();
+  await signIn(alice, freshNumber());
+  await signIn(bob, freshNumber());
+  const url = await makeLink(alice, "Sam");
+  await join(bob, url, "Alex");
+
+  // The menu closes on Escape, handing focus back to its button.
+  const options = alice.getByRole("button", { name: "Chat options" });
+  await options.click();
+  await expect(alice.getByRole("menuitem", { name: "Rename" })).toBeFocused();
+  await alice.keyboard.press("Escape");
+  await expect(alice.getByRole("menu")).toHaveCount(0);
+  await expect(options).toBeFocused();
+  await fromMenu(alice, "Rename");
+  await alice.getByLabel("Your name for this chat").fill("Sam, the baker");
+  await alice.getByRole("button", { name: "Save" }).click();
+  await expect(
+    alice.getByRole("heading", { name: "Sam, the baker" }),
+  ).toBeVisible();
+
+  // The list shows the new name.
+  await alice.goto("/");
+  await expect(alice.getByRole("list", { name: "Chats" })).toContainText(
+    "Sam, the baker",
+  );
+
+  // Titles are private: Bob's stays his own.
+  await bob.goto("/");
+  await expect(bob.getByRole("list", { name: "Chats" })).toContainText("Alex");
+  await expect(bob.getByRole("list", { name: "Chats" })).not.toContainText(
+    "baker",
+  );
+});
+
+test("a message that expires unopened is marked missed on both sides", async ({
+  browser,
+}) => {
+  const alice = await (await browser.newContext()).newPage();
+  const bob = await (await browser.newContext()).newPage();
+  await signIn(alice, freshNumber());
+  await signIn(bob, freshNumber());
+
+  const url = await makeLink(alice, "Bob from work", [
+    ["Message history", "1 hour"],
+  ]);
+  const chatId = url.split("#")[1];
+  await join(bob, url, "Alice from work");
+  await bob.goto("/");
+  await send(alice, "Did you finish the chapter?");
+
+  // Bob hasn't opened it, so his list says how long he has.
+  const row = bob.getByRole("link", { name: /Alice from work/ });
+  await expect(row).toContainText(/Your turn · Unread · gone in (1h|59m)/);
+
+  const messageId = await ageLatestMessage(chatId, 2);
+  await expect(row).toContainText("Your turn · Missed a message");
+  await expect(alice.getByTestId("missed")).toHaveText(
+    "Your message expired before they saw it",
+  );
+  await expect(messages(alice)).not.toContainText(
+    "Did you finish the chapter?",
+  );
+
+  // It stays marked after the message itself is deleted, here as TTL would.
+  await deleteDocument(`chats/${chatId}/messages/${messageId}`);
+  await row.click();
+  await expect(bob.getByTestId("missed")).toHaveText(
+    "A message expired before you saw it",
+  );
+  await expect(messages(bob)).not.toContainText("Did you finish the chapter?");
+
+  // A reply goes after the marker, and the marker stays.
+  await send(bob, "Sorry, missed that. Not yet!");
+  await alice.reload();
+  await expect(messages(alice).getByRole("listitem")).toHaveText([
+    "Your message expired before they saw it",
+    /Sorry, missed that\. Not yet!/,
+  ]);
+});
+
+test("a refused send shows an error without moving the chat", async ({
+  browser,
+}) => {
+  const alice = await (await browser.newContext()).newPage();
+  const bob = await (await browser.newContext()).newPage();
+  await signIn(alice, freshNumber());
+  await signIn(bob, freshNumber());
+  const url = await makeLink(alice, "Bob from work");
+  await join(bob, url, "Alice from work");
+  await send(alice, "First!");
+  await expect(messages(bob)).toContainText("First!");
+
+  // The rules refuse a message over 2000 characters; the field's own limit is
+  // lifted to get one there.
+  await composer(bob).evaluate((field) => field.removeAttribute("maxlength"));
+  await composer(bob).fill("a".repeat(2001));
+  const composerBox = bob.getByTestId("composer");
+  const before = await composerBox.boundingBox();
+  const lastMessage = messages(bob).getByRole("listitem").last();
+  const messageBefore = await lastMessage.boundingBox();
+  await bob.getByRole("button", { name: "Send" }).click();
+  await expect(bob.getByTestId("toast")).toContainText("wasn't sent");
+  expect(await composerBox.boundingBox()).toEqual(before);
+  expect(await lastMessage.boundingBox()).toEqual(messageBefore);
+
+  await bob.getByRole("button", { name: "Dismiss" }).click();
+  await expect(bob.getByTestId("toast")).toHaveCount(0);
+  expect(await composerBox.boundingBox()).toEqual(before);
+});
+
+test("a failed sign-in says why under the field, and a retry works", async ({
+  browser,
+}) => {
+  const page = await (await browser.newContext()).newPage();
+  await page.goto("/");
+  await page.getByLabel("Phone number").fill(freshNumber().slice(2));
+  const send = page.getByRole("button", { name: "Text me a code" });
+
+  // The Auth emulator's send-code endpoint, answering as the real one does.
+  const sendCode = /identitytoolkit.*sendVerificationCode/;
+  const refuse = async (message: string) => {
+    await page.unroute(sendCode);
+    await page.route(sendCode, (route) =>
+      route.fulfill({
+        status: 400,
+        contentType: "application/json",
+        body: JSON.stringify({ error: { code: 400, message } }),
+      }),
+    );
+    await send.click();
+  };
+
+  await refuse(
+    "OPERATION_NOT_ALLOWED : SMS unable to be sent until this region enabled",
+  );
+  await expect(page.getByRole("alert")).toContainText(
+    "can't text codes to that country",
+  );
+  await refuse("INVALID_PHONE_NUMBER");
+  await expect(page.getByRole("alert")).toContainText(
+    "doesn't look like a phone number",
+  );
+  await refuse("TOO_MANY_ATTEMPTS_TRY_LATER");
+  await expect(page.getByRole("alert")).toContainText("Too many attempts");
+
+  await page.unroute(sendCode);
+  await page.route(sendCode, (route) => route.abort());
+  await send.click();
+  await expect(page.getByRole("alert")).toContainText("Check your connection");
+
+  await page.unroute(sendCode);
+  await send.click();
+  await expect(page.getByLabel(/Code we texted/)).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("the code field keeps six digits, pastes, and signs in once whole", async ({
+  browser,
+}) => {
+  const context = await browser.newContext();
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const page = await context.newPage();
+  const number = freshNumber();
+  await page.goto("/");
+  await page.getByLabel("Phone number").fill(number.slice(2));
+  await page.getByRole("button", { name: "Text me a code" }).click();
+  await expect.poll(() => textedCode(number)).toBeTruthy();
+  const code = (await textedCode(number)) ?? "";
+
+  const field = page.getByLabel(/Code we texted/);
+  await field.fill("1a-2 b3");
+  await expect(field).toHaveValue("123");
+  await expect(page.getByRole("button", { name: "Sign in" })).toBeDisabled();
+
+  // A whole text pasted keeps just its digits.
+  await page.evaluate(
+    (text) => navigator.clipboard.writeText(text),
+    `Your volley code is ${code.slice(0, 3)} ${code.slice(3)}.`,
+  );
+  await page.getByRole("button", { name: "Paste" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Chats", exact: true }),
+  ).toBeVisible();
+});
+
+test("Enter breaks the line and Cmd/Ctrl+Enter sends", async ({ browser }) => {
+  const alice = await (await browser.newContext()).newPage();
+  const bob = await (await browser.newContext()).newPage();
+  await signIn(alice, freshNumber());
+  await signIn(bob, freshNumber());
+  const url = await makeLink(alice, "Bob from work");
+  await join(bob, url, "Alice from work");
+
+  // An empty box sends nothing.
+  await composer(alice).press("ControlOrMeta+Enter");
+  await expect(messages(alice)).toContainText("No messages yet");
+
+  await composer(alice).pressSequentially("Line one");
+  await composer(alice).press("Enter");
+  await composer(alice).pressSequentially("line two");
+  await composer(alice).press("Shift+Enter");
+  await expect(composer(alice)).toHaveValue("Line one\nline two\n");
+  await expect(messages(alice)).toContainText("No messages yet");
+  await composer(alice).press("ControlOrMeta+Enter");
+  await expect(messages(alice)).toContainText("line two");
+  await expect(composer(alice)).toHaveValue("");
+  await expect(messages(bob)).toContainText("line two");
+});
+
+test("switching chats by link shows nothing of the one before", async ({
+  browser,
+}) => {
+  const alice = await (await browser.newContext()).newPage();
+  const bob = await (await browser.newContext()).newPage();
+  await signIn(alice, freshNumber());
+  await signIn(bob, freshNumber());
+  const first = await makeLink(alice, "Bob, first");
+  await join(bob, first, "Alice, first");
+  await send(alice, "Only in the first chat");
+  await alice.goto("/");
+  const second = await makeLink(alice, "Bob, second");
+  await join(bob, second, "Alice, second");
+  const firstId = first.split("#")[1] ?? "";
+  const secondId = second.split("#")[1] ?? "";
+
+  // The same page, only the hash changing, as a notification tap does.
+  await bob.evaluate((id) => {
+    window.location.hash = id;
+  }, firstId);
+  await expect(
+    bob.getByRole("heading", { name: "Alice, first" }),
+  ).toBeVisible();
+  await expect(messages(bob)).toContainText("Only in the first chat");
+
+  await bob.evaluate((id) => {
+    window.location.hash = id;
+  }, secondId);
+  await expect(
+    bob.getByRole("heading", { name: "Alice, second" }),
+  ).toBeVisible();
+  await expect(messages(bob)).toContainText("No messages yet");
+  await expect(messages(bob)).not.toContainText("Only in the first chat");
+  await bob.waitForTimeout(1_000);
+  expect(await documentCount(`chats/${secondId}/messages`)).toBe(0);
+  expect((await readFields(`chats/${secondId}`)).seen).toEqual({
+    nullValue: null,
+  });
+});

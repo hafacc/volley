@@ -1,0 +1,96 @@
+@import "tailwindcss";
+@import "@fontsource/young-serif/latin-400.css";
+@import "@fontsource-variable/figtree/wght.css";
+
+/* volley's tokens. Components name a role, never a raw color, so the dark
+   theme is this file alone.
+
+   Blush paper and aubergine ink: your messages are set in the ink, theirs on
+   the paper. Rosé is for actions and for your turn. */
+@theme {
+  --color-bg: #f6eef0;
+  --color-surface: #ffffff;
+  --color-sunk: #efe3e8;
+  --color-line: #e6d6de;
+  --color-ink: #2a1730;
+  --color-muted: #7a6478;
+  --color-faint: #a993a6;
+
+  --color-mine: #2a1730;
+  --color-on-mine: #fbeff3;
+  --color-theirs: #ffffff;
+  --color-on-theirs: #2a1730;
+
+  --color-rose: #c92c56;
+  --color-rose-ink: #a81f45;
+  --color-on-rose: #ffffff;
+  --color-rose-soft: #f9dfe6;
+
+  --color-danger: #b42335;
+
+  --font-display: "Young Serif", ui-serif, Georgia, serif;
+  --font-sans:
+    "Figtree Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    Roboto, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg: #1b1020;
+    --color-surface: #28182e;
+    --color-sunk: #22142a;
+    --color-line: #3c2943;
+    --color-ink: #f6e9ef;
+    --color-muted: #b39ab0;
+    --color-faint: #806a80;
+
+    --color-mine: #f6e9ef;
+    --color-on-mine: #1b1020;
+    --color-theirs: #321f39;
+    --color-on-theirs: #f6e9ef;
+
+    --color-rose: #ff6f91;
+    --color-rose-ink: #ff8ca6;
+    --color-on-rose: #1b1020;
+    --color-rose-soft: rgba(255, 111, 145, 0.16);
+
+    --color-danger: #ff8a8a;
+  }
+}
+
+:root {
+  color-scheme: light dark;
+}
+
+html,
+body {
+  background-color: var(--color-bg);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-rose);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: must beat every utility's duration */
+    transition-duration: 0s !important;
+    /* biome-ignore lint/complexity/noImportantStyles: must beat every utility's duration */
+    animation-duration: 0s !important;
+  }
+}
+
+/* Fields already turn rosé on focus; the ring sits on that border rather than
+   doubling it. */
+input:focus-visible,
+textarea:focus-visible {
+  outline-offset: -1px;
+}
