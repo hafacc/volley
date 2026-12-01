@@ -1,9 +1,11 @@
 <script lang="ts">
   import "../app.css";
+  import { prefersReducedMotion } from "svelte/motion";
   import { signOut } from "#lib/auth.ts";
   import { BASE_PATH } from "#lib/base.ts";
   import EmulatorBadge from "#lib/components/emulator-badge.svelte";
   import { session, startSession } from "#lib/session.svelte.ts";
+  import { shell } from "#lib/shell.svelte.ts";
   import {
     OG_IMAGE,
     PRIVATE_ROUTES,
@@ -14,6 +16,8 @@
     SITE_URL,
   } from "#lib/site.ts";
   import { hideSplash } from "#lib/splash.ts";
+  import { trackViewport } from "#lib/viewport.ts";
+  import { onNavigate } from "$app/navigation";
   import { page } from "$app/state";
 
   let { children } = $props();
@@ -42,6 +46,37 @@
   const pageUrl = $derived(`${SITE_URL}${page.url.pathname}`);
   // The closing tag is split so it can't end this script block.
   const jsonLd = `<script type="application/ld+json">${JSON.stringify(SITE_JSON_LD)}</${"script"}>`;
+
+  // The chat screen is a fixed column sized to what's visible above the
+  // keyboard, with only its messages scrolling.
+  const fitted = $derived(page.route.id === "/chat");
+  $effect(() => {
+    if (!fitted) return;
+    const root = document.documentElement;
+    root.classList.add("app-shell");
+    const stop = trackViewport();
+    return () => {
+      stop();
+      root.classList.remove("app-shell");
+    };
+  });
+
+  // Pages cross-fade where the browser can, except under the splash.
+  onNavigate((navigation) => {
+    if (
+      !document.startViewTransition ||
+      prefersReducedMotion.current ||
+      document.getElementById("splash")
+    ) {
+      return;
+    }
+    return new Promise((resolve) => {
+      document.startViewTransition(async () => {
+        resolve();
+        await navigation.complete;
+      });
+    });
+  });
 </script>
 
 <svelte:head>
@@ -79,20 +114,32 @@
 </svelte:head>
 
 <EmulatorBadge />
-<div class="mx-auto flex min-h-dvh max-w-md flex-col px-4 pb-10">
-  <header class="flex h-16 shrink-0 items-center justify-between">
-    <a href="{BASE_PATH}/" class="font-display text-[1.625rem] leading-none">
-      volley
-    </a>
-    {#if session.user}
-      <button
-        type="button"
-        class="rounded-full px-3 py-1.5 text-sm font-medium text-muted hover:bg-sunk hover:text-ink"
-        onclick={() => signOut()}
-      >
-        Sign out
-      </button>
-    {/if}
-  </header>
-  <main class="flex flex-1 flex-col gap-5">{@render children()}</main>
+<div
+  class="mx-auto flex max-w-md flex-col px-4 {fitted
+    ? "fixed inset-x-0 top-[var(--app-top,0px)] h-[var(--app-height,100dvh)]"
+    : "min-h-dvh pb-10"}"
+>
+  {#if !(fitted && shell.conversation)}
+    <header class="flex h-16 shrink-0 items-center justify-between">
+      <a href="{BASE_PATH}/" class="font-display text-[1.625rem] leading-none">
+        volley
+      </a>
+      {#if session.user}
+        <button
+          type="button"
+          class="rounded-full px-3 py-1.5 text-sm font-medium text-muted hover:bg-sunk hover:text-ink"
+          onclick={() => signOut()}
+        >
+          Sign out
+        </button>
+      {/if}
+    </header>
+  {/if}
+  <main
+    class="flex min-h-0 flex-1 flex-col gap-5 {fitted && !shell.conversation
+      ? "-mx-4 overflow-y-auto px-4 pb-10"
+      : ""}"
+  >
+    {@render children()}
+  </main>
 </div>

@@ -484,3 +484,59 @@ test("the number field formats as it's typed and backspaces through it", async (
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(send).toBeDisabled();
 });
+
+test("the composer grows to five lines and the newest message stays in view", async ({
+  browser,
+}) => {
+  const small = { viewport: { width: 390, height: 560 } };
+  const alice = await (await browser.newContext(small)).newPage();
+  const bob = await (await browser.newContext(small)).newPage();
+  await signIn(alice, freshNumber());
+  await signIn(bob, freshNumber());
+  const url = await makeLink(alice, "Bob from work");
+  await join(bob, url, "Alice from work");
+
+  const height = (page: Page) =>
+    composer(page).evaluate((field) => field.getBoundingClientRect().height);
+  expect(await height(alice)).toBe(48);
+  await composer(alice).fill("one\ntwo\nthree");
+  await expect.poll(() => height(alice)).toBe(92);
+  await composer(alice).fill("1\n2\n3\n4\n5\n6\n7\n8");
+  await expect.poll(() => height(alice)).toBe(136);
+  await composer(alice).fill("");
+  await expect.poll(() => height(alice)).toBe(48);
+
+  const distanceFromBottom = (page: Page) =>
+    page
+      .getByTestId("conversation")
+      .evaluate(
+        (list) => list.scrollHeight - list.scrollTop - list.clientHeight,
+      );
+  const long = (label: string) =>
+    `${label}\n${"Some words to fill a line. ".repeat(6)}`;
+  // Each reply waits a moment, as a person would, so the open stamp lands
+  // before the send that follows it.
+  for (let round = 1; round <= 3; round++) {
+    await send(alice, long(`From Alice ${round}`));
+    await expect(composer(bob)).toBeEnabled();
+    await bob.waitForTimeout(1_000);
+    await send(bob, long(`From Bob ${round}`));
+    await expect(composer(alice)).toBeEnabled();
+    await alice.waitForTimeout(1_000);
+  }
+  await expect.poll(() => distanceFromBottom(alice)).toBeLessThan(2);
+  await expect.poll(() => distanceFromBottom(bob)).toBeLessThan(2);
+
+  // Scrolled up to read, an arrival doesn't pull the reader down; a send
+  // always shows the sender's own message.
+  for (const page of [alice, bob]) {
+    await page.getByTestId("conversation").hover();
+    await page.mouse.wheel(0, -2000);
+    await expect.poll(() => distanceFromBottom(page)).toBeGreaterThan(100);
+  }
+  await send(alice, "Read this later");
+  await expect.poll(() => distanceFromBottom(alice)).toBeLessThan(2);
+  await expect(messages(bob)).toContainText("Read this later");
+  await bob.waitForTimeout(300);
+  expect(await distanceFromBottom(bob)).toBeGreaterThan(100);
+});

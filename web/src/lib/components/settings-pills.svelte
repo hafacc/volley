@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { soften } from "../motion";
   import { SETTING_GROUPS, shortSetting } from "../settings";
   import type { TimeSettings } from "../types";
 
@@ -14,7 +15,9 @@
     <li
       class="rounded-full border border-line px-3 py-1 text-[0.8125rem] text-muted"
     >
-      {shortSetting(group.key, settings[group.key])}
+      {#key settings[group.key]}
+        <span in:soften>{shortSetting(group.key, settings[group.key])}</span>
+      {/key}
     </li>
   {/each}
 </ul>

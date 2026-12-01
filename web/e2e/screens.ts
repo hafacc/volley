@@ -40,11 +40,13 @@ async function shoot(
     content: "[data-emulator-badge] { display: none !important; }",
   });
   await page.waitForTimeout(400);
-  // Grown to the page's height rather than `fullPage`, which keeps a sticky
-  // composer pinned to the 844 px mark over whatever sits there.
-  const height = await page.evaluate(
-    () => document.documentElement.scrollHeight,
-  );
+  // Grown to the page's height rather than `fullPage`. A chat is a fixed
+  // column whose messages scroll inside it, so it grows by what they hide.
+  const height = await page.evaluate(() => {
+    const list = document.querySelector("[data-testid=conversation]");
+    const hidden = list === null ? 0 : list.scrollHeight - list.clientHeight;
+    return document.documentElement.scrollHeight + hidden;
+  });
   await page.setViewportSize({ width: 390, height: Math.max(844, height) });
   await page.waitForTimeout(200);
   await page.screenshot({ path: joinPath(shotsDir, file) });

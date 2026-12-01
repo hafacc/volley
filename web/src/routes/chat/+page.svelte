@@ -1,5 +1,7 @@
 <script lang="ts">
   import { deleteDoc, onSnapshot } from "firebase/firestore";
+  import { tick } from "svelte";
+  import { fitHeight } from "#lib/autosize.ts";
   import { BASE_PATH } from "#lib/base.ts";
   import Button from "#lib/components/button.svelte";
   import DeadEnd from "#lib/components/dead-end.svelte";
@@ -17,6 +19,7 @@
   import { configured, db } from "#lib/firebase.ts";
   import { idFromHash, shareUrl } from "#lib/links.ts";
   import { type ChatState, watchChat, watchMessages } from "#lib/live.ts";
+  import { rise, soften, unfold } from "#lib/motion.ts";
   import { session } from "#lib/session.svelte.ts";
   import {
     countdown,
@@ -24,6 +27,7 @@
     SETTING_GROUPS,
     sameSettings,
   } from "#lib/settings.ts";
+  import { shell } from "#lib/shell.svelte.ts";
   import { hideSplash } from "#lib/splash.ts";
   import { canSend, isMissed, missedMessages, turnSide } from "#lib/status.ts";
   import type { Chat, Message, TimeSettings } from "#lib/types.ts";
@@ -71,6 +75,16 @@
   });
   let confirmingEnd = $state(false);
   let copied = $state(false);
+  let field: HTMLTextAreaElement | undefined = $state();
+  let scroller: HTMLDivElement | undefined = $state();
+  let content: HTMLDivElement | undefined = $state();
+  // Whether the list follows its newest end; scrolling up to read stops it.
+  let pinned = true;
+  let lastReaderInput = Number.NEGATIVE_INFINITY;
+  const READER_INPUT_MILLIS = 1000;
+  const NEAR_BOTTOM_PX = 64;
+  // Messages arriving after the first load rise in; the first load doesn't.
+  let arrivalsOn = $state(false);
 
   // Each side effect on a message is attempted once per state of it, so a
   // refusal (a clock slightly off, a race with the other member) is not
@@ -134,8 +148,75 @@
     proposing = false;
     confirmingEnd = false;
     copied = false;
+    pinned = true;
+    arrivalsOn = false;
     attempted.clear();
   }
+
+  // Only the reader's own scrolling unpins: a scroll event from a jump to
+  // the bottom can land after the content has grown or shrunk again, and
+  // must not read as the reader leaving.
+  function trackPinned(): void {
+    if (!scroller) return;
+    const distance =
+      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    if (distance < NEAR_BOTTOM_PX) {
+      pinned = true;
+    } else if (performance.now() - lastReaderInput < READER_INPUT_MILLIS) {
+      pinned = false;
+    } else if (pinned) {
+      // Scroll anchoring moves the list when a message leaves above in the
+      // same frame one arrives below, which changes no size the observer sees.
+      toBottom();
+    }
+  }
+
+  $effect(() => {
+    if (!scroller) return;
+    const area = scroller;
+    const noteInput = () => {
+      lastReaderInput = performance.now();
+    };
+    const kinds = ["wheel", "touchmove", "keydown", "pointerdown"] as const;
+    for (const kind of kinds) {
+      area.addEventListener(kind, noteInput, { passive: true });
+    }
+    return () => {
+      for (const kind of kinds) area.removeEventListener(kind, noteInput);
+    };
+  });
+
+  // Instant, so it keeps up with the keyboard and the composer frame by
+  // frame; an arriving message's own rise is the motion.
+  function toBottom(): void {
+    scroller?.scrollTo({ top: scroller.scrollHeight, behavior: "instant" });
+  }
+
+  // The keyboard, a growing composer, new or vanishing messages and sheets
+  // all change one of these two heights.
+  $effect(() => {
+    if (!scroller || !content) return;
+    const observer = new ResizeObserver(() => {
+      if (pinned) toBottom();
+    });
+    observer.observe(scroller);
+    observer.observe(content);
+    return () => observer.disconnect();
+  });
+
+  $effect(() => {
+    if (!messagesLoaded || arrivalsOn) return;
+    pinned = true;
+    toBottom();
+    tick().then(() => {
+      arrivalsOn = true;
+    });
+  });
+
+  $effect(() => {
+    void draft;
+    if (field) fitHeight(field);
+  });
 
   $effect(() => {
     const read = () => {
@@ -188,6 +269,14 @@
   });
 
   const joined = $derived(chat?.status === "JOINED");
+
+  $effect(() => {
+    shell.conversation =
+      configured() && !!chatId && !!session.user && chat !== null;
+    return () => {
+      shell.conversation = false;
+    };
+  });
   const lastSeq = $derived(chat?.lastSeq ?? 0);
 
   // Re-queried as `lastSeq` moves: the rules refuse a query whose floor is
@@ -343,6 +432,8 @@
     const text = draft.trim();
     if (text === "") return;
     const dropping = droppedBy(messages, current.lastSeq + 1);
+    pinned = true;
+    toBottom();
     await act(async () => {
       await sendMessage(db(), uid, current, text, dropping);
       draft = "";
@@ -441,11 +532,11 @@
 {:else if chatId === null}
   <DeadEnd heading="This chat link is incomplete." />
 {:else if !session.ready || chatId === undefined}
-  <p class="text-muted">Loading…</p>
+  <p class="loading text-muted">Loading…</p>
 {:else if !session.user}
   <Sheet><SignIn /></Sheet>
 {:else if link.kind === "loading"}
-  <p class="text-muted">Loading…</p>
+  <p class="loading text-muted">Loading…</p>
 {:else if link.kind === "missing"}
   <DeadEnd heading="This chat has ended.">
     <p>Its messages are deleted and the link no longer works.</p>
@@ -460,363 +551,17 @@
     <p>Check your connection and reload the page.</p>
   </DeadEnd>
 {:else}
-  <div class="flex flex-col gap-3 pt-1">
-    <div class="-ml-2 flex items-center gap-1">
-      <a
-        class="flex size-10 shrink-0 items-center justify-center rounded-full text-muted hover:bg-sunk hover:text-ink"
-        href="{BASE_PATH}/"
-      >
-        <span class="sr-only">All chats</span>
-        <svg
-          viewBox="0 0 24 24"
-          class="size-6"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2.25"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
+  <div class="flex min-h-0 flex-1 flex-col" in:soften|global>
+    <div class="flex shrink-0 flex-col gap-3 pt-3 pb-2">
+      <div class="-ml-2 flex min-h-12 items-center gap-1">
+        <a
+          class="flex size-10 shrink-0 items-center justify-center rounded-full text-muted hover:bg-sunk hover:text-ink"
+          href="{BASE_PATH}/"
         >
-          <path d="M15 5l-7 7 7 7" />
-        </svg>
-      </a>
-      {#if renaming}
-        <form
-          class="flex min-w-0 flex-1 items-center gap-2"
-          onsubmit={saveTitle}
-        >
-          <input
-            class="h-12 min-w-0 flex-1 rounded-2xl border border-line bg-sunk px-4 font-display text-[1.375rem] focus:border-rose focus:outline-none"
-            aria-label="Your name for this chat"
-            maxlength="80"
-            bind:value={titleDraft}
-          >
-          <Button
-            type="submit"
-            variant="ink"
-            class="px-4"
-            disabled={busy || titleDraft.trim() === ""}
-          >
-            Save
-          </Button>
-          <Button
-            variant="quiet"
-            class="px-3"
-            onclick={() => (renaming = false)}
-          >
-            Cancel
-          </Button>
-        </form>
-      {:else}
-        <h1
-          class="min-w-0 flex-1 truncate font-display text-[2rem] leading-tight"
-        >
-          {title || "Chat"}
-        </h1>
-        <OptionsMenu label="Chat options" items={menuItems(chat)} />
-      {/if}
-    </div>
-    <SettingsPills settings={chat} />
-  </div>
-
-  {#if chat.status === "OPEN"}
-    {@const url = shareUrl(window.location.origin, chat.id)}
-    <Sheet class="flex flex-col gap-4">
-      <h2 class="font-display text-[1.5rem] leading-tight">
-        Send this invite link to one person.
-      </h2>
-      <p class="text-muted">
-        The first to open it joins, and after that it only works for the two of
-        you.
-      </p>
-      <input
-        class="h-12 rounded-2xl border border-line bg-sunk px-4 text-sm text-muted"
-        aria-label="Invite link"
-        readonly
-        value={url}
-        onfocus={(event) => event.currentTarget.select()}
-      >
-      <Button wide onclick={() => copyLink(url)}>
-        {copied ? "Copied" : "Copy invite link"}
-      </Button>
-      <Button
-        variant="danger"
-        wide
-        disabled={busy}
-        onclick={() =>
-          act(async () => {
-            await cancelChat(db(), session.user?.uid ?? "", chat.id);
-            await goto(`${BASE_PATH}/`);
-          }, "The invite wasn't cancelled. Try again.")}
-      >
-        Cancel invite
-      </Button>
-    </Sheet>
-  {:else}
-    <ol
-      class="flex flex-1 flex-col justify-end gap-3 py-2"
-      aria-label="Messages"
-    >
-      {#each timeline as item (item.id)}
-        {#if item.kind === "missed"}
-          <li
-            class="flex items-center gap-3 py-1 text-sm text-muted"
-            data-testid="missed"
-          >
-            <span class="h-px flex-1 bg-line"></span>
-            <span class="italic">
-              {item.senderUid === uid
-                ? "Your message expired before they saw it"
-                : "A message expired before you saw it"}
-            </span>
-            <span class="h-px flex-1 bg-line"></span>
-          </li>
-        {:else}
-          {@const message = item.message}
-          {@const mine = message.senderUid === uid}
-          {@const clock = timer(message)}
-          <li class="flex flex-col gap-1 {mine ? "items-end" : "items-start"}">
-            <p
-              class="max-w-[82%] whitespace-pre-wrap break-words rounded-[1.375rem] px-4 py-2.5 text-[1.0625rem] leading-snug {mine
-                ? "rounded-br-md bg-mine text-on-mine"
-                : "rounded-bl-md bg-theirs text-on-theirs shadow-[0_1px_0_var(--color-line)]"}"
-            >
-              {message.text}
-            </p>
-            {#if clock}
-              <span class="flex items-center gap-2 px-1 text-xs text-muted">
-                {#if clock.share >= 0}
-                  <span class="h-1 w-12 overflow-hidden rounded-full bg-line">
-                    <span
-                      class="block h-full rounded-full bg-rose transition-[width] duration-1000 ease-linear"
-                      style:width="{clock.share * 100}%"
-                    ></span>
-                  </span>
-                {/if}
-                {clock.text}
-              </span>
-            {/if}
-          </li>
-        {/if}
-      {:else}
-        <li class="py-8 text-center text-muted">
-          {#if !messagesLoaded}
-            Loading…
-          {:else if chat.lastSeq === 0}
-            No messages yet. Either of you can go first.
-          {:else}
-            Nothing left to read. Earlier messages have disappeared.
-          {/if}
-        </li>
-      {/each}
-    </ol>
-
-    {#if chat.proposal}
-      {@const proposal = chat.proposal}
-      {@const theirs = proposal.byUid !== uid}
-      <Sheet tone="rose" class="flex flex-col gap-3">
-        <h2 class="font-display text-[1.375rem] leading-tight">
-          {theirs
-            ? "They want to change the settings"
-            : "You asked to change the settings"}
-        </h2>
-        <dl class="flex flex-col gap-1">
-          {#each SETTING_GROUPS as group (group.key)}
-            {#if proposal[group.key] !== chat[group.key]}
-              <div
-                class="flex flex-wrap items-baseline justify-between gap-x-4"
-              >
-                <dt class="text-muted">{group.name}</dt>
-                <dd>
-                  <span class="text-muted line-through">
-                    {optionLabel(group.key, chat[group.key])}
-                  </span>
-                  <span class="font-semibold">
-                    {optionLabel(group.key, proposal[group.key])}
-                  </span>
-                </dd>
-              </div>
-            {/if}
-          {/each}
-        </dl>
-        <p class="text-sm text-muted">
-          Nobody can send until {theirs ? "you answer" : "they answer"}.
-        </p>
-        <div class="flex gap-2">
-          {#if theirs}
-            <Button
-              variant="ink"
-              disabled={busy}
-              onclick={() =>
-                act(
-                  () => acceptProposal(db(), chat.id, proposal),
-                  "Your answer wasn't saved. Try again.",
-                )}
-            >
-              Accept
-            </Button>
-            <Button
-              variant="quiet"
-              disabled={busy}
-              onclick={() =>
-                act(
-                  () => clearProposal(db(), chat.id),
-                  "Your answer wasn't saved. Try again.",
-                )}
-            >
-              Decline
-            </Button>
-          {:else}
-            <Button
-              variant="ink"
-              disabled={busy}
-              onclick={() =>
-                act(
-                  () => clearProposal(db(), chat.id),
-                  "Your change wasn't withdrawn. Try again.",
-                )}
-            >
-              Withdraw
-            </Button>
-          {/if}
-        </div>
-      </Sheet>
-    {/if}
-
-    <div class="flex flex-col gap-3">
-      {#if proposing}
-        <Sheet class="flex flex-col gap-5">
-          <h2 class="font-display text-[1.375rem] leading-tight">
-            Change the settings
-          </h2>
-          <SettingsPicker bind:value={proposed} />
-          <p class="text-sm text-muted">
-            Neither of you can send until they answer.
-          </p>
-          <div class="flex gap-2">
-            <Button
-              variant="ink"
-              disabled={busy ||
-                chat.proposal !== null ||
-                sameSettings(proposed, chat)}
-              onclick={() =>
-                act(
-                  async () => {
-                    await proposeSettings(db(), uid ?? "", chat.id, proposed);
-                    proposing = false;
-                  },
-                  // The rules refuse a proposal within a minute of the last;
-                  // the device clock can't say whether that was the reason.
-                  (error) =>
-                    chat.lastProposalAt &&
-                    (error as { code?: string }).code === "permission-denied"
-                      ? "Settings can change once a minute. Try again shortly."
-                      : "Your change wasn't sent. Try again.",
-                )}
-            >
-              Ask them
-            </Button>
-            <Button variant="quiet" onclick={() => (proposing = false)}>
-              Never mind
-            </Button>
-          </div>
-        </Sheet>
-      {/if}
-
-      {#if confirmingEnd}
-        <Sheet class="flex flex-col gap-3">
-          <h2 class="font-display text-[1.375rem] leading-tight">
-            End this chat for both of you?
-          </h2>
-          <p class="text-muted">
-            Every message is deleted and the link stops working. This can't be
-            undone.
-          </p>
-          <div class="flex gap-2">
-            <Button
-              variant="primary"
-              disabled={busy}
-              onclick={() =>
-                act(async () => {
-                  await endChat(db(), uid ?? "", chat.id);
-                  await goto(`${BASE_PATH}/`);
-                }, "The chat wasn't ended. Try again.")}
-            >
-              End chat
-            </Button>
-            <Button variant="quiet" onclick={() => (confirmingEnd = false)}>
-              Keep it
-            </Button>
-          </div>
-        </Sheet>
-      {/if}
-    </div>
-
-    <div
-      class="sticky bottom-0 -mx-4 -mb-10 flex flex-col gap-2 bg-bg px-4 pt-2 pb-4"
-      data-testid="composer"
-    >
-      <Toast
-        class="absolute inset-x-4 bottom-full mb-2"
-        message={failure ||
-          (messagesFailed
-            ? "Messages didn't load. Check that this device's clock is right, then reload."
-            : "")}
-        lasting={failure === "" && messagesFailed}
-        ondismiss={() => {
-          failure = "";
-          messagesFailed = false;
-        }}
-      />
-      <div class="flex items-center gap-2.5">
-        <TurnMark turn={turnSide(chat, uid ?? "")} />
-        <p
-          class="font-display text-[1.125rem] leading-none {canSend(
-            chat,
-            uid ?? "",
-          )
-            ? "text-rose"
-            : "text-muted"}"
-          data-testid="turn"
-        >
-          {#if chat.proposal}
-            Paused for a settings change
-          {:else if chat.lastSenderUid === uid}
-            Sent. Their turn.
-          {:else}
-            Your turn
-          {/if}
-        </p>
-      </div>
-      <form class="flex items-end gap-2" onsubmit={send}>
-        <textarea
-          class="max-h-40 min-h-12 flex-1 resize-none rounded-[1.5rem] border border-line bg-surface px-4 py-3 text-[1.0625rem] leading-snug placeholder:text-faint focus:border-rose focus:outline-none disabled:bg-sunk"
-          aria-label="Message"
-          rows="1"
-          maxlength="2000"
-          placeholder={chat.proposal
-            ? chat.proposal.byUid === uid
-              ? "Waiting for them to answer your change"
-              : "Answer the settings change first"
-            : canSend(chat, uid ?? "")
-              ? "Write your message"
-              : "Wait for their reply"}
-          bind:value={draft}
-          onkeydown={composerKey}
-          disabled={!canSend(chat, uid ?? "") || busy}
-        ></textarea>
-        <button
-          type="submit"
-          class="flex size-12 shrink-0 items-center justify-center rounded-full bg-rose text-on-rose transition-colors hover:bg-rose-ink disabled:bg-line disabled:text-faint"
-          aria-label="Send"
-          disabled={!canSend(chat, uid ?? "") ||
-            busy ||
-            !messagesLoaded ||
-            draft.trim() === ""}
-        >
+          <span class="sr-only">All chats</span>
           <svg
             viewBox="0 0 24 24"
-            class="size-5"
+            class="size-6"
             fill="none"
             stroke="currentColor"
             stroke-width="2.25"
@@ -824,12 +569,407 @@
             stroke-linejoin="round"
             aria-hidden="true"
           >
-            <path d="M12 19V5M5 12l7-7 7 7" />
+            <path d="M15 5l-7 7 7 7" />
           </svg>
-        </button>
-      </form>
+        </a>
+        {#if renaming}
+          <form
+            class="flex min-w-0 flex-1 items-center gap-2"
+            onsubmit={saveTitle}
+            in:soften={{ duration: 120 }}
+          >
+            <input
+              {@attach (input) => input.focus()}
+              class="h-12 min-w-0 flex-1 rounded-2xl border border-line bg-sunk px-4 font-display text-[1.375rem] focus:border-rose focus:outline-none"
+              aria-label="Your name for this chat"
+              maxlength="80"
+              bind:value={titleDraft}
+            >
+            <Button
+              type="submit"
+              variant="ink"
+              class="px-4"
+              disabled={busy || titleDraft.trim() === ""}
+            >
+              Save
+            </Button>
+            <Button
+              variant="quiet"
+              class="px-3"
+              onclick={() => (renaming = false)}
+            >
+              Cancel
+            </Button>
+          </form>
+        {:else}
+          <h1
+            class="min-w-0 flex-1 truncate font-display text-[2rem] leading-tight"
+          >
+            {title || "Chat"}
+          </h1>
+          <OptionsMenu label="Chat options" items={menuItems(chat)} />
+        {/if}
+      </div>
+      <SettingsPills settings={chat} />
     </div>
-  {/if}
+    <div
+      class="-mx-4 flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4"
+      bind:this={scroller}
+      onscroll={trackPinned}
+      data-testid="conversation"
+    >
+      <div
+        class="flex flex-col gap-5 pt-2 pb-3 {chat.status === "OPEN"
+          ? ""
+          : "mt-auto"}"
+        bind:this={content}
+      >
+        {#if chat.status === "OPEN"}
+          {@const url = shareUrl(window.location.origin, chat.id)}
+          <Sheet class="flex flex-col gap-4">
+            <h2 class="font-display text-[1.5rem] leading-tight">
+              Send this invite link to one person.
+            </h2>
+            <p class="text-muted">
+              The first to open it joins, and after that it only works for the
+              two of you.
+            </p>
+            <input
+              class="h-12 rounded-2xl border border-line bg-sunk px-4 text-sm text-muted"
+              aria-label="Invite link"
+              readonly
+              value={url}
+              onfocus={(event) => event.currentTarget.select()}
+            >
+            <Button wide onclick={() => copyLink(url)}>
+              {copied ? "Copied" : "Copy invite link"}
+            </Button>
+            <Button
+              variant="danger"
+              wide
+              disabled={busy}
+              onclick={() =>
+                act(async () => {
+                  await cancelChat(db(), session.user?.uid ?? "", chat.id);
+                  await goto(`${BASE_PATH}/`);
+                }, "The invite wasn't cancelled. Try again.")}
+            >
+              Cancel invite
+            </Button>
+          </Sheet>
+        {:else}
+          <ol class="flex flex-col gap-3" aria-label="Messages">
+            {#each timeline as item (item.id)}
+              {#if item.kind === "missed"}
+                <li
+                  class="flex items-center gap-3 py-1 text-sm text-muted"
+                  data-testid="missed"
+                  in:rise={{ enabled: arrivalsOn }}
+                >
+                  <span class="h-px flex-1 bg-line"></span>
+                  <span class="italic">
+                    {item.senderUid === uid
+                      ? "Your message expired before they saw it"
+                      : "A message expired before you saw it"}
+                  </span>
+                  <span class="h-px flex-1 bg-line"></span>
+                </li>
+              {:else}
+                {@const message = item.message}
+                {@const mine = message.senderUid === uid}
+                {@const clock = timer(message)}
+                <li
+                  class="flex flex-col gap-1 {mine
+                    ? "items-end"
+                    : "items-start"}"
+                  in:rise={{ enabled: arrivalsOn }}
+                  out:unfold={{ duration: 260 }}
+                >
+                  <p
+                    class="max-w-[82%] whitespace-pre-wrap break-words rounded-[1.375rem] px-4 py-2.5 text-[1.0625rem] leading-snug {mine
+                      ? "rounded-br-md bg-mine text-on-mine"
+                      : "rounded-bl-md bg-theirs text-on-theirs shadow-[0_1px_0_var(--color-line)]"}"
+                  >
+                    {message.text}
+                  </p>
+                  {#if clock}
+                    <span
+                      class="flex items-center gap-2 px-1 text-xs text-muted"
+                    >
+                      {#if clock.share >= 0}
+                        <span
+                          class="h-1 w-12 overflow-hidden rounded-full bg-line"
+                        >
+                          <span
+                            class="block h-full rounded-full bg-rose transition-[width] duration-1000 ease-linear"
+                            style:width="{clock.share * 100}%"
+                          ></span>
+                        </span>
+                      {/if}
+                      {clock.text}
+                    </span>
+                  {/if}
+                </li>
+              {/if}
+            {:else}
+              <li class="py-8 text-center text-muted" in:soften>
+                {#if !messagesLoaded}
+                  <span class="loading">Loading…</span>
+                {:else if chat.lastSeq === 0}
+                  No messages yet. Either of you can go first.
+                {:else}
+                  Nothing left to read. Earlier messages have disappeared.
+                {/if}
+              </li>
+            {/each}
+          </ol>
+
+          {#if chat.proposal}
+            {@const proposal = chat.proposal}
+            {@const theirs = proposal.byUid !== uid}
+            <div transition:unfold>
+              <Sheet tone="rose" class="flex flex-col gap-3">
+                <h2 class="font-display text-[1.375rem] leading-tight">
+                  {theirs
+                    ? "They want to change the settings"
+                    : "You asked to change the settings"}
+                </h2>
+                <dl class="flex flex-col gap-1">
+                  {#each SETTING_GROUPS as group (group.key)}
+                    {#if proposal[group.key] !== chat[group.key]}
+                      <div
+                        class="flex flex-wrap items-baseline justify-between gap-x-4"
+                      >
+                        <dt class="text-muted">{group.name}</dt>
+                        <dd>
+                          <span class="text-muted line-through">
+                            {optionLabel(group.key, chat[group.key])}
+                          </span>
+                          <span class="font-semibold">
+                            {optionLabel(group.key, proposal[group.key])}
+                          </span>
+                        </dd>
+                      </div>
+                    {/if}
+                  {/each}
+                </dl>
+                <p class="text-sm text-muted">
+                  Nobody can send until {theirs ? "you answer" : "they answer"}.
+                </p>
+                <div class="flex gap-2">
+                  {#if theirs}
+                    <Button
+                      variant="ink"
+                      disabled={busy}
+                      onclick={() =>
+                        act(
+                          () => acceptProposal(db(), chat.id, proposal),
+                          "Your answer wasn't saved. Try again.",
+                        )}
+                    >
+                      Accept
+                    </Button>
+                    <Button
+                      variant="quiet"
+                      disabled={busy}
+                      onclick={() =>
+                        act(
+                          () => clearProposal(db(), chat.id),
+                          "Your answer wasn't saved. Try again.",
+                        )}
+                    >
+                      Decline
+                    </Button>
+                  {:else}
+                    <Button
+                      variant="ink"
+                      disabled={busy}
+                      onclick={() =>
+                        act(
+                          () => clearProposal(db(), chat.id),
+                          "Your change wasn't withdrawn. Try again.",
+                        )}
+                    >
+                      Withdraw
+                    </Button>
+                  {/if}
+                </div>
+              </Sheet>
+            </div>
+          {/if}
+
+          <div class="flex flex-col gap-3">
+            {#if proposing}
+              <div transition:unfold>
+                <Sheet class="flex flex-col gap-5">
+                  <h2 class="font-display text-[1.375rem] leading-tight">
+                    Change the settings
+                  </h2>
+                  <SettingsPicker bind:value={proposed} />
+                  <p class="text-sm text-muted">
+                    Neither of you can send until they answer.
+                  </p>
+                  <div class="flex gap-2">
+                    <Button
+                      variant="ink"
+                      disabled={busy ||
+                        chat.proposal !== null ||
+                        sameSettings(proposed, chat)}
+                      onclick={() =>
+                        act(
+                          async () => {
+                            await proposeSettings(
+                              db(),
+                              uid ?? "",
+                              chat.id,
+                              proposed,
+                            );
+                            proposing = false;
+                          },
+                          // The rules refuse a proposal within a minute of the last;
+                          // the device clock can't say whether that was the reason.
+                          (error) =>
+                            chat.lastProposalAt &&
+                            (error as { code?: string }).code ===
+                              "permission-denied"
+                              ? "Settings can change once a minute. Try again shortly."
+                              : "Your change wasn't sent. Try again.",
+                        )}
+                    >
+                      Ask them
+                    </Button>
+                    <Button variant="quiet" onclick={() => (proposing = false)}>
+                      Never mind
+                    </Button>
+                  </div>
+                </Sheet>
+              </div>
+            {/if}
+
+            {#if confirmingEnd}
+              <div transition:unfold>
+                <Sheet class="flex flex-col gap-3">
+                  <h2 class="font-display text-[1.375rem] leading-tight">
+                    End this chat for both of you?
+                  </h2>
+                  <p class="text-muted">
+                    Every message is deleted and the link stops working. This
+                    can't be undone.
+                  </p>
+                  <div class="flex gap-2">
+                    <Button
+                      variant="primary"
+                      disabled={busy}
+                      onclick={() =>
+                        act(async () => {
+                          await endChat(db(), uid ?? "", chat.id);
+                          await goto(`${BASE_PATH}/`);
+                        }, "The chat wasn't ended. Try again.")}
+                    >
+                      End chat
+                    </Button>
+                    <Button
+                      variant="quiet"
+                      onclick={() => (confirmingEnd = false)}
+                    >
+                      Keep it
+                    </Button>
+                  </div>
+                </Sheet>
+              </div>
+            {/if}
+          </div>
+        {/if}
+      </div>
+    </div>
+    {#if chat.status !== "OPEN"}
+      <div
+        class="composer relative -mx-4 flex shrink-0 flex-col gap-2 bg-bg px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
+        data-testid="composer"
+      >
+        <Toast
+          class="absolute inset-x-4 bottom-full mb-2"
+          message={failure ||
+            (messagesFailed
+              ? "Messages didn't load. Check that this device's clock is right, then reload."
+              : "")}
+          lasting={failure === "" && messagesFailed}
+          ondismiss={() => {
+            failure = "";
+            messagesFailed = false;
+          }}
+        />
+        <div class="flex items-center gap-2.5">
+          <TurnMark turn={turnSide(chat, uid ?? "")} />
+          <p
+            class="font-display text-[1.125rem] leading-none {canSend(
+              chat,
+              uid ?? "",
+            )
+              ? "text-rose"
+              : "text-muted"}"
+            data-testid="turn"
+          >
+            {#key turnSide(chat, uid ?? "")}
+              <span in:soften>
+                {#if chat.proposal}
+                  Paused for a settings change
+                {:else if chat.lastSenderUid === uid}
+                  Sent. Their turn.
+                {:else}
+                  Your turn
+                {/if}
+              </span>
+            {/key}
+          </p>
+        </div>
+        <form class="flex items-end gap-2" onsubmit={send}>
+          <textarea
+            class="block field-sizing-content max-h-[8.5rem] min-h-12 w-full min-w-0 flex-1 scroll-py-3 resize-none overflow-y-auto overscroll-contain rounded-[1.5rem] border border-line bg-surface py-3 pr-4 pl-5 text-[1.0625rem] leading-[1.375rem] placeholder:text-faint focus:border-rose focus:outline-none disabled:bg-sunk"
+            aria-label="Message"
+            maxlength="2000"
+            enterkeyhint="enter"
+            placeholder={chat.proposal
+              ? chat.proposal.byUid === uid
+                ? "Waiting for them to answer your change"
+                : "Answer the settings change first"
+              : canSend(chat, uid ?? "")
+                ? "Write your message"
+                : "Wait for their reply"}
+            bind:value={draft}
+            bind:this={field}
+            onkeydown={composerKey}
+            readonly={busy}
+            disabled={!canSend(chat, uid ?? "")}
+          ></textarea>
+          <!-- Taking no focus on tap keeps the keyboard up through the send. -->
+          <button
+            type="submit"
+            onmousedown={(event) => event.preventDefault()}
+            class="flex size-12 shrink-0 items-center justify-center rounded-full bg-rose text-on-rose transition-colors hover:bg-rose-ink disabled:bg-line disabled:text-faint"
+            aria-label="Send"
+            disabled={!canSend(chat, uid ?? "") ||
+              busy ||
+              !messagesLoaded ||
+              draft.trim() === ""}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              class="size-5"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.25"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M12 19V5M5 12l7-7 7 7" />
+            </svg>
+          </button>
+        </form>
+      </div>
+    {/if}
+  </div>
   {#if chat.status !== "JOINED"}
     <Toast
       class="fixed inset-x-4 bottom-6 mx-auto max-w-md"

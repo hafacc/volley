@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { rise, soften } from "../motion";
+
   // An error floating over the screen rather than in its flow, so nothing
   // under it moves when it appears or goes. The live region stays mounted so
   // each new message is announced. It dismisses itself unless `lasting`.
@@ -30,6 +32,8 @@
     <div
       class="pointer-events-auto flex items-start gap-3 rounded-2xl bg-ink py-3 pr-2 pl-4 text-sm font-medium text-bg shadow-[0_12px_32px_-12px_rgba(42,23,48,0.5)]"
       data-testid="toast"
+      in:rise
+      out:soften={{ duration: 120 }}
     >
       <p class="flex-1 pt-0.5">{message}</p>
       <button

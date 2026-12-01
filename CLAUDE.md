@@ -236,7 +236,9 @@ shows as words ("Your turn", "Sent. Their turn.") beside `TurnMark`
 (`src/lib/components/turn-mark.svelte`): two upright bars, theirs on the left and yours on the
 right, the side that moves next standing tall (rosé for you, ink for them), both at half height as a
 pause while a settings change is pending, both low for an unopened link or a dead end. It sits on
-the welcome screen, each chat-list row and above the composer, and never animates. Only one raised
+the welcome screen, each chat-list row and above the composer. When the turn changes its bars ease
+to their new heights over half a second (a CSS transition, so never on first paint and off under
+reduced motion); it never loops. Only one raised
 surface (`Sheet`) exists, for forms and decisions; lists sit on the paper with hairline dividers.
 The chat screen's title row is a back button, the title, and an `OptionsMenu` (⋯) for Rename, Change
 settings and End chat that floats below it. Chat-screen errors float in a `Toast` just above the
@@ -247,6 +249,28 @@ Sign-in failures show in place of the hint under the phone field, in words for e
 one. The code field keeps only digits, signs in by itself at six, and offers Paste where the
 clipboard can be read. In the composer, Enter breaks the line everywhere; Cmd/Ctrl+Enter sends, as
 does the button.
+
+The composer grows with its text from one line (48 px) to five (136 px), then scrolls inside, with
+the send button staying beside the last line. `field-sizing: content` does it where supported;
+`fitHeight` (`src/lib/autosize.ts`) sets the height elsewhere (iOS before 26.2, Firefox). It is
+read-only, not disabled, while a send is in flight, and the send button takes no focus on tap, so
+the keyboard stays up until the turn passes (or the send fails).
+
+The chat screen is a fixed column the size of what's visible, so the on-screen keyboard never covers
+it: the app header gives way to the chat's title row (`shell.conversation`,
+`src/lib/shell.svelte.ts`), and only the messages scroll, between the title row and the composer.
+Android Chrome shrinks the layout itself (`interactive-widget=resizes-content` in `app.html`); iOS
+ignores that, so `trackViewport` (`src/lib/viewport.ts`) mirrors the visual viewport into
+`--app-height` and `--app-top`, which also cancels iOS panning the page to the focused field, and
+looks again after a blur because iOS 26 can miss the resize when the keyboard closes. The messages
+follow their newest end on first load, on send, on arrivals and whenever the keyboard, composer or
+a sheet changes a height, unless the person has scrolled more than 64 px up to read.
+
+Motion is short and quiet (`src/lib/motion.ts`): pages cross-fade with the View Transitions API
+where available; messages rise in and fold away as they disappear; sheets, banners and error lines
+unfold; the menu scales in; list rows slide to their new place when the order changes; "Loading…"
+shows only after 400 ms. Svelte transitions run through `element.animate()`, which the CSS
+reduced-motion rule doesn't reach, so each duration goes through `calm()`.
 
 The first paint is a splash written into `src/app.html` (plain CSS, so it shows before any script
 loads): the wordmark over the two bars trading the tall position, still under reduced motion. It
