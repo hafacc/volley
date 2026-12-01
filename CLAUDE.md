@@ -25,7 +25,9 @@ chats/{chatId}                 { creatorUid, joinerUid (null until joined), memb
                                  proposal: null | { byUid, lookBackSeconds, viewSeconds, maxVolleys, at },
                                  lastProposalAt,      # null until the first proposal; one a minute per chat;
                                                       # a replaced proposal's `at` differs from it
-                                 createdAt, joinedAt }
+                                 createdAt, joinedAt,
+                                 inviterName }        # OPEN only: the name the invite shows as its sender,
+                                                      # 0..40 chars, trimmed, "" for none; the join deletes it
                                  # chatId is the share link's secret (Firestore auto id, 20 random chars)
                                { status: "ENDED", endedAt }   # what an ended or cancelled chat becomes, for good
 chats/{chatId}/messages/{id}   { senderUid, text (1..2000), sentAt,
@@ -41,7 +43,9 @@ users/{uid}/devices/{token}    { token, createdAt }   # one per device with noti
 users/{uid}/pushes/{chatId}    { proposalAt }       # function-only: when it last pushed a settings change
 ```
 
-Nothing stores a phone number, name or profile. A uid is all either member learns about the other.
+Nothing stores a phone number or profile. The only name stored is the one an inviter chooses to
+show on an open invite (`inviterName`), readable by anyone holding the link and deleted by the join
+write. After joining, a uid is all either member learns about the other.
 
 ## Routes
 
@@ -49,11 +53,16 @@ All ids ride in the URL **fragment**, which browsers never send to a server, so 
 logs never see a share link's secret.
 
 - `/` sign-in (phone) or the chat list.
-- `/new/` title + time settings, mints the link.
-- `/join/#<chatId>` the share link: settings, your title, Join. A member is sent on to the chat;
-  a non-member of a joined chat sees "This invite is taken"; an ended or cancelled one reads "This
-  invite no longer works".
-- `/chat/#<chatId>` the conversation, or (creator, while OPEN) the link to copy and Cancel.
+- `/new/` "Your name" (optional, shown on the invite, remembered on this device in
+  `localStorage` by `src/lib/inviter-name.ts`), "Who's this for?" (the creator's title) and the
+  time settings; mints the link.
+- `/join/#<chatId>` the share link, readable signed out: "Sam invited you to a volley." (or
+  "You've been invited to a volley." without a name), the creator's first message if they wrote
+  one, the settings, then sign-in, or "Save this chat as" (prefilled with the inviter's name) and
+  Join. A member is sent on to the chat; a non-member of a joined chat sees "This invite is
+  taken"; an ended or cancelled one reads "This invite no longer works".
+- `/chat/#<chatId>` the conversation, or (creator, while OPEN) the link to share or copy, Edit
+  invite, Cancel, and a composer for an optional first message.
 
 ## Design decisions
 
@@ -63,15 +72,36 @@ logs never see a share link's secret.
   folded out of builds by `import.meta.env.DEV`) swaps in a fake config for project `demo-volley`.
 
 - **Phone-only, enforced.** `signedIn()` in the rules requires a `phone` identity on the token, so
-  an anonymous or scripted email account minted on the public API key can do nothing.
+  an anonymous or scripted email account minted on the public API key can do nothing a signed-out
+  visitor can't: read an open invite whose link it holds.
 
-- **The link is a capability.** `get` on a chat is allowed to any signed-in user while it is OPEN
-  (that is how the joiner sees the settings), to members only afterwards, and on a missing doc
+- **The link is a capability.** `get` on a chat is allowed to anyone, signed in or not, while it
+  is OPEN (that is how the invite page shows the inviter's name, the settings and whether they
+  wrote first before sign-in), to signed-in members only afterwards, and to anyone on a missing doc
   (`resource == null`) or an ENDED tombstone so the link page can tell "gone" from "taken". `list`
-  requires the query to filter `members array-contains <me>`. Joining is the one OPEN -> JOINED
-  transition, by a non-creator, writing exactly `joinerUid/members/status/joinedAt`, with the
-  joiner's title in the same batch (`existsAfter`). Creating likewise requires the creator's title
-  in the same batch.
+  requires sign-in and the query to filter `members array-contains <me>`. While OPEN, anyone may
+  also `get` (never `list`) the creator's first message (seq 1, unexpired), which the invite page
+  shows; seeing it there doesn't stamp `openedAt`, so its time to view starts only when the joiner
+  opens it in the chat. Joining is the one OPEN -> JOINED transition, by a non-creator, writing
+  `joinerUid/members/status/joinedAt`, deleting `inviterName` (a client from before names leaves
+  it, which the rules still accept, as they accept its create without one), and writing back the
+  three settings
+  it showed: they must be unchanged, so a join made after the creator changed them is refused
+  ("The settings just changed. Check them and join again."). The joiner's title comes in the same
+  batch (`existsAfter`). Creating likewise requires the creator's title in the same batch.
+
+- **An open invite can change and can carry a first message.** Its creator may change
+  `inviterName` directly while OPEN, and the three settings too until the first message
+  (`editInvite`, the rules' `editsInvite()`), from the pills or Edit invite, since nobody else has
+  agreed to anything yet. Once message #1 went out under the settings, the same sheet saves a
+  settings change as an ordinary proposal (`proposes()` allows the creator while OPEN with
+  `lastSeq > 0`, same shape and once-a-minute limit), which they can revise or withdraw. The join
+  leaves it pending, so the joiner joins under the current settings, sees the message, then
+  answers the request as usual; the invite page says "Sam also wants to change …". Nothing pushes
+  while OPEN, and joining with a request pending pushes nothing either. They may also send message #1 while
+  OPEN (`sends()` and the message create rule allow it when `lastSeq == 0`); its clocks start at
+  send like any other's, which the composer says. The share sheet's words name the inviter when
+  there is a name (`inviteShare` in `src/lib/site.ts`); the link and its static preview never do.
 
 - **Titles are private.** They live under `users/{uid}/chats`, readable and deletable only by
   their owner. Ending clears the other member's with the `tidyChat` function.
@@ -166,7 +196,8 @@ logs never see a share link's secret.
   24 h of expiry, which is fine because reads are already refused.
 
 - **Proposals** (`chat.proposal`) carry no message and don't touch the turn. One always carries
-  all three settings. Either member may propose while none is pending (and only an actual change).
+  all three settings. Either member may propose while none is pending (and only an actual change),
+  as may the creator of an OPEN invite that has its first message.
   While one is pending, the message rule refuses all sends, and it can be **replaced** in place by
   a different one (`replaceProposal`): the proposer revising their own, or the other member
   countering it ("Suggest something else"), which then waits on the first. Accept: only the
@@ -205,7 +236,7 @@ logs never see a share link's secret.
 - **Defaults** for a new link: one week of history, 5 messages kept, no read timer
   (`DEFAULT_SETTINGS`).
 
-- **Sending first is a race.** Before anyone has sent, both members may send; the second batch to
+- **Sending first is a race.** Before anyone has sent, both members of a joined chat may send; the second batch to
   land is refused (its `lastSeq` is stale), its text stays in the composer and the screen says it
   wasn't sent. A send that fails is checked against the server first (`getDocFromServer`): a batch
   the SDK resends after a dropped connection is refused when the first attempt landed, and that
@@ -289,10 +320,12 @@ the welcome screen, each chat-list row and above the composer. When the turn cha
 to their new heights over half a second (a CSS transition, so never on first paint and off under
 reduced motion); it never loops. Only one raised
 surface (`Sheet`) exists, for forms and decisions; lists sit on the paper with hairline dividers.
-The chat screen's title row is a back button, the title, and an `OptionsMenu` (⋯) for Rename, Change
-settings and End chat that floats below it. Under it the settings show as pills
-(`SettingsPills`); while joined each is a button that opens the settings sheet scrolled to and
-focused on that setting. The sheet starts from the pending request if there is one and reads
+The chat screen's title row is a back button, the title, and an `OptionsMenu` (⋯) that floats below
+it: Rename always; Edit invite while OPEN; while joined, Change settings (or "Change your request" /
+"Suggest something else" while a request is pending) and End chat. Under it the settings show as
+pills (`SettingsPills`); for a joined member, and for the creator of an OPEN invite, each is a
+button that opens the settings sheet scrolled to and focused on that setting. Anyone else opening
+an OPEN invite's chat page is sent to its invite page. The sheet starts from the pending request if there is one and reads
 "Change the settings" (Ask them), "Change your request" (Update request) or "Suggest something
 else" (Send instead); picking exactly the current settings or their request turns the button into
 Withdraw request, Decline or Accept. A pill a pending request would change is outlined in rosé. Chat-screen errors float in a `Toast` just above the
@@ -374,5 +407,6 @@ gates every push and PR. `deploy.yml` runs only by hand: it reuses the build wit
 true` and publishes `web/out` to GitHub Pages. `automerge.yml` squash-merges Dependabot PRs once the
 build passes (bun in `web/`, npm in `functions/`, actions; monthly). The site is served at
 `volley.hafa.cc` (`web/static/CNAME`), at the root, so no `VITE_BASE_PATH`. Rules and indexes are
-deployed by hand (`firebase deploy --only firestore`), and so is the function (`firebase deploy
+deployed by hand (`firebase deploy --only firestore`), before the site whenever both change: the
+rules accept the previous client's writes, not the other way around, and so is the function (`firebase deploy
 --only functions`).

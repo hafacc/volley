@@ -40,6 +40,7 @@ import {
   createChat,
   deleteMessage,
   deviceRef,
+  editInvite,
   endChat,
   joinChat,
   liveMessages,
@@ -109,7 +110,7 @@ async function joined(
   await joinChat(
     phoned(BOB),
     BOB,
-    { id: chatId, creatorUid: ALICE },
+    { id: chatId, creatorUid: ALICE, ...settings },
     "Alice from work",
   );
 }
@@ -265,11 +266,34 @@ describe("firestore rules", () => {
       );
     });
 
-    it("lets anyone signed in with the link see an open chat's settings", async () => {
-      await createChat(phoned(ALICE), ALICE, CHAT, "Bob", DAY);
+    it("lets anyone with the link see an open chat, signed in or not", async () => {
+      await createChat(phoned(ALICE), ALICE, CHAT, "Bob", DAY, "Sam");
       const snapshot = await assertSucceeds(getDoc(chatRef(phoned(BOB), CHAT)));
       expect(snapshot.data()?.lookBackSeconds).toBe(86400);
+      const signedOut = await assertSucceeds(getDoc(chatRef(anon(), CHAT)));
+      expect(signedOut.data()?.inviterName).toBe("Sam");
+      await assertFails(getDocs(collection(anon(), "chats")));
+    });
+
+    it("shows a joined chat only to its members, signed out or not", async () => {
+      await joined();
       await assertFails(getDoc(chatRef(anon(), CHAT)));
+      await assertFails(getDoc(chatRef(phoned(CAROL), CHAT)));
+      await assertSucceeds(getDoc(chatRef(phoned(BOB), CHAT)));
+    });
+
+    it("reads a missing or ended chat as such when signed out", async () => {
+      const missing = await assertSucceeds(
+        getDoc(chatRef(anon(), "nothing0123456789abcd")),
+      );
+      expect(missing.exists()).toBe(false);
+      await createChat(phoned(ALICE), ALICE, CHAT, "Bob", DAY);
+      await cancelChat(phoned(ALICE), ALICE, CHAT);
+      const ended = await assertSucceeds(getDoc(chatRef(anon(), CHAT)));
+      expect(ended.data()).toEqual({
+        status: "ENDED",
+        endedAt: expect.any(Timestamp),
+      });
     });
 
     it("reads a missing chat as missing", async () => {
@@ -306,7 +330,12 @@ describe("firestore rules", () => {
       await createChat(phoned(ALICE), ALICE, CHAT, "Bob", DAY);
       await assertFails(deleteDoc(chatRef(phoned(ALICE), CHAT)));
       await assertFails(deleteDoc(chatRef(phoned(BOB), CHAT)));
-      await joinChat(phoned(BOB), BOB, { id: CHAT, creatorUid: ALICE }, "A");
+      await joinChat(
+        phoned(BOB),
+        BOB,
+        { id: CHAT, creatorUid: ALICE, ...DAY },
+        "A",
+      );
       await assertFails(deleteDoc(chatRef(phoned(ALICE), CHAT)));
     });
   });
@@ -364,20 +393,35 @@ describe("firestore rules", () => {
     it("lets the first other person join, once", async () => {
       await createChat(phoned(ALICE), ALICE, CHAT, "Bob", DAY);
       await assertSucceeds(
-        joinChat(phoned(BOB), BOB, { id: CHAT, creatorUid: ALICE }, "Alice"),
+        joinChat(
+          phoned(BOB),
+          BOB,
+          { id: CHAT, creatorUid: ALICE, ...DAY },
+          "Alice",
+        ),
       );
       const chat = await chatNow();
       expect(chat?.members).toEqual([ALICE, BOB]);
       expect(chat?.status).toBe("JOINED");
       await assertFails(
-        joinChat(phoned(CAROL), CAROL, { id: CHAT, creatorUid: ALICE }, "x"),
+        joinChat(
+          phoned(CAROL),
+          CAROL,
+          { id: CHAT, creatorUid: ALICE, ...DAY },
+          "x",
+        ),
       );
     });
 
     it("refuses the creator joining their own link", async () => {
       await createChat(phoned(ALICE), ALICE, CHAT, "Bob", DAY);
       await assertFails(
-        joinChat(phoned(ALICE), ALICE, { id: CHAT, creatorUid: ALICE }, "me"),
+        joinChat(
+          phoned(ALICE),
+          ALICE,
+          { id: CHAT, creatorUid: ALICE, ...DAY },
+          "me",
+        ),
       );
     });
 
@@ -614,14 +658,213 @@ describe("firestore rules", () => {
       }
     });
 
-    it("refuses sending before anyone joined", async () => {
+    it("lets the creator alone write once before anyone joined", async () => {
       await createChat(phoned(ALICE), ALICE, CHAT, "Bob", DAY);
-      await assertFails(send(phoned(ALICE), ALICE, DAY, "hello?"));
+      await assertFails(send(phoned(BOB), BOB, DAY, "me first"));
+      await assertSucceeds(send(phoned(ALICE), ALICE, DAY, "hello?"));
+      await assertFails(send(phoned(ALICE), ALICE, DAY, "hello again?"));
+      await joinChat(
+        phoned(BOB),
+        BOB,
+        { id: CHAT, creatorUid: ALICE, ...DAY },
+        "Alice",
+      );
+      await assertSucceeds(send(phoned(BOB), BOB, DAY, "hi!"));
     });
 
     it("refuses an empty message", async () => {
       await joined();
       await assertFails(send(phoned(ALICE), ALICE, DAY, ""));
+    });
+  });
+
+  describe("invites", () => {
+    const QUICK: TimeSettings = {
+      lookBackSeconds: 3600,
+      viewSeconds: 10,
+      maxVolleys: 1,
+    };
+
+    it("carry an optional, trimmed, short inviter name", async () => {
+      await assertFails(
+        createChat(phoned(ALICE), ALICE, CHAT, "Bob", DAY, "x".repeat(41)),
+      );
+      await assertSucceeds(createChat(phoned(ALICE), ALICE, CHAT, "Bob", DAY));
+      expect((await chatNow())?.inviterName).toBe("");
+      await assertFails(
+        updateDoc(chatRef(phoned(ALICE), CHAT), { inviterName: " Sam" }),
+      );
+      await assertFails(
+        updateDoc(chatRef(phoned(ALICE), CHAT), { inviterName: 7 }),
+      );
+    });
+
+    it("still take a create and a join from a client that predates names", async () => {
+      const alice = phoned(ALICE);
+      const create = writeBatch(alice);
+      create.set(chatRef(alice, CHAT), {
+        creatorUid: ALICE,
+        joinerUid: null,
+        members: [ALICE],
+        status: "OPEN",
+        ...DAY,
+        lastSenderUid: null,
+        lastMessageId: null,
+        lastSentAt: null,
+        lastSeq: 0,
+        unseen: {},
+        seen: null,
+        proposal: null,
+        lastProposalAt: null,
+        createdAt: serverTimestamp(),
+        joinedAt: null,
+      });
+      create.set(titleRef(alice, ALICE, CHAT), {
+        title: "Bob",
+        createdAt: serverTimestamp(),
+      });
+      await assertSucceeds(create.commit());
+      const oldJoin = (database: Firestore) => {
+        const batch = writeBatch(database);
+        batch.update(chatRef(database, CHAT), {
+          joinerUid: BOB,
+          members: [ALICE, BOB],
+          status: "JOINED",
+          joinedAt: serverTimestamp(),
+        });
+        batch.set(titleRef(database, BOB, CHAT), {
+          title: "Alice",
+          createdAt: serverTimestamp(),
+        });
+        return batch.commit();
+      };
+      await assertSucceeds(oldJoin(phoned(BOB)));
+      await testEnv.clearFirestore();
+      await createChat(phoned(ALICE), ALICE, CHAT, "Bob", DAY, "Sam");
+      await assertSucceeds(oldJoin(phoned(BOB)));
+    });
+
+    it("lose the inviter name on the app's join, so none outlives the invite", async () => {
+      await createChat(phoned(ALICE), ALICE, CHAT, "Bob", DAY, "Sam");
+      const bob = phoned(BOB);
+      await assertSucceeds(
+        joinChat(bob, BOB, { id: CHAT, creatorUid: ALICE, ...DAY }, "Sam"),
+      );
+      expect(Object.keys((await chatNow()) ?? {})).not.toContain("inviterName");
+    });
+
+    it("can be changed by their creator alone, until someone joins", async () => {
+      await createChat(phoned(ALICE), ALICE, CHAT, "Bob", DAY, "Sam");
+      await assertFails(editInvite(phoned(BOB), CHAT, QUICK, "Bob"));
+      await assertFails(
+        editInvite(phoned(ALICE), CHAT, { ...QUICK, maxVolleys: 2 }, "Sam"),
+      );
+      await assertSucceeds(editInvite(phoned(ALICE), CHAT, QUICK, ""));
+      const chat = await chatNow();
+      expect(chat?.viewSeconds).toBe(10);
+      expect(chat?.inviterName).toBe("");
+      await assertFails(
+        updateDoc(chatRef(phoned(ALICE), CHAT), { lastSeq: 5 }),
+      );
+      await joinChat(
+        phoned(BOB),
+        BOB,
+        { id: CHAT, creatorUid: ALICE, ...QUICK },
+        "Sam",
+      );
+      await assertFails(editInvite(phoned(ALICE), CHAT, DAY, "Sam"));
+    });
+
+    it("turn a settings change after the first message into a request the joiner answers", async () => {
+      await createChat(phoned(ALICE), ALICE, CHAT, "Bob", DAY, "Sam");
+      await assertFails(proposeSettings(phoned(ALICE), ALICE, CHAT, QUICK));
+      await send(phoned(ALICE), ALICE, DAY, "hi, it's Sam");
+      await assertFails(editInvite(phoned(ALICE), CHAT, QUICK, "Sam"));
+      await assertSucceeds(editInvite(phoned(ALICE), CHAT, DAY, "Sam L."));
+      await assertFails(proposeSettings(phoned(BOB), BOB, CHAT, QUICK));
+      await assertSucceeds(proposeSettings(phoned(ALICE), ALICE, CHAT, QUICK));
+      await assertSucceeds(
+        replaceProposal(phoned(ALICE), ALICE, CHAT, {
+          ...QUICK,
+          maxVolleys: 3,
+        }),
+      );
+      await assertSucceeds(clearProposal(phoned(ALICE), CHAT));
+      await ageLastProposal();
+      await proposeSettings(phoned(ALICE), ALICE, CHAT, QUICK);
+      const proposal = (await chatNow())?.proposal;
+      await assertFails(acceptProposal(phoned(BOB), CHAT, proposal));
+      await assertSucceeds(
+        joinChat(
+          phoned(BOB),
+          BOB,
+          { id: CHAT, creatorUid: ALICE, ...DAY },
+          "S",
+        ),
+      );
+      const joinedChat = await chatNow();
+      expect(joinedChat?.proposal?.byUid).toBe(ALICE);
+      expect(joinedChat?.lookBackSeconds).toBe(DAY.lookBackSeconds);
+      await assertFails(send(phoned(BOB), BOB, DAY, "paused"));
+      await assertSucceeds(acceptProposal(phoned(BOB), CHAT, proposal));
+      expect((await chatNow())?.viewSeconds).toBe(QUICK.viewSeconds);
+    });
+
+    it("refuse a join made with settings changed since", async () => {
+      await createChat(phoned(ALICE), ALICE, CHAT, "Bob", DAY);
+      await editInvite(phoned(ALICE), CHAT, QUICK, "");
+      await assertFails(
+        joinChat(
+          phoned(BOB),
+          BOB,
+          { id: CHAT, creatorUid: ALICE, ...DAY },
+          "A",
+        ),
+      );
+      await assertSucceeds(
+        joinChat(
+          phoned(BOB),
+          BOB,
+          { id: CHAT, creatorUid: ALICE, ...QUICK },
+          "A",
+        ),
+      );
+    });
+
+    it("show the creator's first message to anyone with the link while open", async () => {
+      await createChat(phoned(ALICE), ALICE, CHAT, "Bob", DAY);
+      const first = await send(phoned(ALICE), ALICE, DAY, "it's Sam");
+      const signedOut = await assertSucceeds(
+        getDoc(messageRef(anon(), CHAT, first)),
+      );
+      expect(signedOut.data()?.text).toBe("it's Sam");
+      await assertSucceeds(getDoc(messageRef(phoned(CAROL), CHAT, first)));
+      await assertFails(getDocs(await liveQuery(anon())));
+      await joinChat(
+        phoned(BOB),
+        BOB,
+        { id: CHAT, creatorUid: ALICE, ...DAY },
+        "Sam",
+      );
+      await assertFails(getDoc(messageRef(anon(), CHAT, first)));
+      await assertFails(getDoc(messageRef(phoned(CAROL), CHAT, first)));
+      await assertSucceeds(getDoc(messageRef(phoned(BOB), CHAT, first)));
+    });
+
+    it("show no other message, nor an expired first one, to a non-member", async () => {
+      await createChat(phoned(ALICE), ALICE, CHAT, "Bob", DAY);
+      await seedMessage("second0123456789abcd", { seq: 2 });
+      await seedMessage("fromBob0123456789abc", { senderUid: BOB });
+      await seedMessage("expired0123456789abc", {
+        expiresAt: Timestamp.fromMillis(Date.now() - 1000),
+      });
+      for (const id of [
+        "second0123456789abcd",
+        "fromBob0123456789abc",
+        "expired0123456789abc",
+      ]) {
+        await assertFails(getDoc(messageRef(anon(), CHAT, id)));
+      }
     });
   });
 
@@ -1465,7 +1708,12 @@ describe("firestore rules", () => {
       await assertFails(getDoc(messageRef(phoned(BOB), CHAT, sent)));
       await assertFails(getDocs(await liveQuery(phoned(ALICE))));
       await assertFails(
-        joinChat(phoned(CAROL), CAROL, { id: CHAT, creatorUid: ALICE }, "x"),
+        joinChat(
+          phoned(CAROL),
+          CAROL,
+          { id: CHAT, creatorUid: ALICE, ...DAY },
+          "x",
+        ),
       );
       await assertFails(
         updateDoc(chatRef(phoned(ALICE), CHAT), { status: "JOINED" }),

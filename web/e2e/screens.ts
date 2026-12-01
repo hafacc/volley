@@ -95,7 +95,7 @@ async function makeLink(
   settings: [string, string][] = [],
 ): Promise<string> {
   await page.goto("/new/");
-  await page.getByLabel("Your name for this chat").fill(title);
+  await page.getByLabel("Who's this for?").fill(title);
   for (const [setting, option] of settings) {
     await choose(page, setting, option);
   }
@@ -107,7 +107,7 @@ async function makeLink(
 
 async function join(page: Page, url: string, title: string): Promise<void> {
   await page.goto(url);
-  await page.getByLabel("Your name for this chat").fill(title);
+  await page.getByLabel("Save this chat as").fill(title);
   await page.getByRole("button", { name: "Join chat" }).click();
   await expect(page.getByRole("heading", { name: title })).toBeVisible();
 }
@@ -157,11 +157,12 @@ test("capture every screen", async ({ browser }) => {
   await signIn(carol, freshNumber());
 
   await alice.goto("/new/");
-  await alice.getByLabel("Your name for this chat").fill("Sam from work");
+  await alice.getByLabel("Your name").fill("Alex");
+  await alice.getByLabel("Who's this for?").fill("Sam from work");
   await shoot(
     alice,
     "new-link",
-    "Creating an invite: a private name for the chat and the three settings, starting at one week, five messages kept and no read timer.",
+    "Creating an invite: the name it shows as its sender (optional), a private name for the chat, and the three settings, starting at one week, five messages kept and no read timer.",
   );
   await alice.getByRole("button", { name: "Create invite" }).click();
   const shareLink = alice.getByRole("textbox", { name: "Invite link" });
@@ -174,11 +175,11 @@ test("capture every screen", async ({ browser }) => {
   );
 
   await bob.goto(url);
-  await bob.getByLabel("Your name for this chat").fill("Alex from work");
+  await bob.getByLabel("Save this chat as").fill("Alex from work");
   await shoot(
     bob,
     "join-open",
-    "The person who opens the invite sees the chat's settings and gives it their own private name before joining.",
+    "The person who opens the invite sees who sent it and the chat's settings, and saves it under their own private name (the sender's, to start) before joining.",
   );
   await bob.getByRole("button", { name: "Join chat" }).click();
   await expect(

@@ -6,15 +6,20 @@
   import Sheet from "#lib/components/sheet.svelte";
   import SignIn from "#lib/components/sign-in.svelte";
   import { configured, db } from "#lib/firebase.ts";
+  import {
+    rememberedInviterName,
+    rememberInviterName,
+  } from "#lib/inviter-name.ts";
   import { chatPath } from "#lib/links.ts";
   import { unfold } from "#lib/motion.ts";
   import { session } from "#lib/session.svelte.ts";
   import { DEFAULT_SETTINGS } from "#lib/settings.ts";
   import type { TimeSettings } from "#lib/types.ts";
-  import { createChat, newChatId } from "#lib/writes.ts";
+  import { createChat, INVITER_NAME_MAX, newChatId } from "#lib/writes.ts";
   import { goto } from "$app/navigation";
 
   let title = $state("");
+  let inviterName = $state(rememberedInviterName());
   let settings = $state<TimeSettings>({ ...DEFAULT_SETTINGS });
   let busy = $state(false);
   let failure = $state("");
@@ -27,7 +32,8 @@
     failure = "";
     try {
       const chatId = newChatId(db());
-      await createChat(db(), uid, chatId, title.trim(), settings);
+      await createChat(db(), uid, chatId, title.trim(), settings, inviterName);
+      rememberInviterName(inviterName);
       await goto(chatPath(chatId));
     } catch (error) {
       console.error("create chat", error);
@@ -51,8 +57,17 @@
 <Sheet>
   <form class="flex flex-col gap-6" onsubmit={create}>
     <Field
-      label="Your name for this chat"
-      placeholder="Sam from work"
+      label="Your name"
+      placeholder="Sam"
+      note="Optional. Shown on the invite so they know it's you, and gone once they join."
+      maxlength={INVITER_NAME_MAX}
+      autocomplete="given-name"
+      bind:value={inviterName}
+    />
+    <Field
+      label="Who's this for?"
+      placeholder="Alex from work"
+      note="Only you see this. It's how the chat appears in your list."
       maxlength={80}
       bind:value={title}
       required

@@ -42,7 +42,7 @@ async function makeLink(
   settings: [string, string][] = [],
 ): Promise<string> {
   await page.getByRole("button", { name: "Invite", exact: true }).click();
-  await page.getByLabel("Your name for this chat").fill(title);
+  await page.getByLabel("Who's this for?").fill(title);
   for (const [setting, option] of settings) {
     await choose(page, setting, option);
   }
@@ -54,7 +54,7 @@ async function makeLink(
 
 async function join(page: Page, url: string, title: string): Promise<void> {
   await page.goto(url);
-  await page.getByLabel("Your name for this chat").fill(title);
+  await page.getByLabel("Save this chat as").fill(title);
   await page.getByRole("button", { name: "Join chat" }).click();
   await expect(page.getByRole("heading", { name: title })).toBeVisible();
 }
@@ -228,6 +228,190 @@ test("a tapped setting opens the picker, and a pending change is revised or coun
   await expect(composer(alice)).toBeEnabled();
 });
 
+test("the inviter names themself, writes first and edits the invite before anyone joins", async ({
+  browser,
+}) => {
+  const alice = await (await browser.newContext()).newPage();
+  const bob = await (await browser.newContext()).newPage();
+  await signIn(alice, freshNumber());
+  await alice.getByRole("button", { name: "Invite", exact: true }).click();
+  await alice.getByLabel("Your name").fill("Sam");
+  await alice.getByLabel("Who's this for?").fill("Bob from work");
+  await alice.getByRole("button", { name: "Create invite" }).click();
+  const shareLink = alice.getByRole("textbox", { name: "Invite link" });
+  await expect(shareLink).toHaveValue(/\/join\/#[A-Za-z0-9]{20,}$/);
+  const url = await shareLink.inputValue();
+  const chatId = url.split("#")[1];
+  await expect(alice.getByText("It says it's from Sam.")).toBeVisible();
+
+  // Before anyone joins, a tapped setting changes the invite directly.
+  await alice
+    .getByTestId("settings")
+    .getByRole("button", { name: "Time to read: No limit" })
+    .click();
+  await expect(
+    alice.getByRole("heading", { name: "Edit the invite" }),
+  ).toBeVisible();
+  await choose(alice, "Time to read", "1 minute");
+  await alice.getByRole("button", { name: "Save" }).click();
+  await expect(alice.getByTestId("settings")).toContainText("1 minute to read");
+
+  // Signed out, the invite already says who it's from.
+  await bob.goto(url);
+  await expect(
+    bob.getByRole("heading", { name: "Sam invited you to a volley." }),
+  ).toBeVisible();
+  await expect(bob.getByRole("definition")).toHaveText([
+    "1 week",
+    "5",
+    "1 minute",
+  ]);
+  await expect(bob.getByLabel("Phone number")).toBeVisible();
+
+  await signIn(bob, freshNumber());
+  await bob.goto(url);
+  await expect(bob.getByLabel("Save this chat as")).toHaveValue("Sam");
+
+  // A join made with settings changed since is refused.
+  await bob.context().setOffline(true);
+  await alice.getByRole("button", { name: "Edit invite" }).click();
+  await choose(alice, "Time to read", "10 seconds");
+  await alice.getByRole("button", { name: "Save" }).click();
+  await expect(alice.getByTestId("settings")).toContainText(
+    "10 seconds to read",
+  );
+  await bob.getByRole("button", { name: "Join chat" }).click();
+  await bob.context().setOffline(false);
+  await expect(
+    bob.getByText("The settings just changed. Check them and join again."),
+  ).toBeVisible();
+  await expect(bob.getByRole("definition")).toHaveText([
+    "1 week",
+    "5",
+    "10 seconds",
+  ]);
+
+  // The inviter may write first, once, and its clock starts now; the invite
+  // shows it.
+  await expect(alice.getByTestId("first-hint")).toContainText(
+    "disappears 1 week after you send it",
+  );
+  await send(alice, "It's Sam. Pancakes on Sunday?");
+  await expect(alice.getByTestId("turn")).toHaveText(
+    "Sent. It shows on the invite.",
+  );
+  await expect(composer(alice)).toBeDisabled();
+  await expect(bob.getByTestId("invite-message")).toHaveText(
+    "It's Sam. Pancakes on Sunday?",
+  );
+
+  await bob.getByRole("button", { name: "Join chat" }).click();
+  await expect(bob.getByRole("heading", { name: "Sam" })).toBeVisible();
+  await expect(messages(bob)).toContainText("Pancakes on Sunday?");
+  await expect(composer(bob)).toBeEnabled();
+  await expect
+    .poll(async () => Object.keys(await readFields(`chats/${chatId}`)))
+    .not.toContain("inviterName");
+
+  // The next invite offers the same name again.
+  await alice.goto("/new/");
+  await expect(alice.getByLabel("Your name")).toHaveValue("Sam");
+});
+
+test("after the first message, the inviter's settings change waits for the joiner", async ({
+  browser,
+}) => {
+  const alice = await (await browser.newContext()).newPage();
+  const bob = await (await browser.newContext()).newPage();
+  await signIn(alice, freshNumber());
+  await signIn(bob, freshNumber());
+  const url = await makeLink(alice, "Bob from work");
+  await send(alice, "Lunch?");
+
+  await alice
+    .getByTestId("settings")
+    .getByRole("button", { name: "Time to read: No limit" })
+    .click();
+  await expect(
+    alice.getByText("a change is asked of them once they join"),
+  ).toBeVisible();
+  await choose(alice, "Time to read", "1 minute");
+  await alice.getByRole("button", { name: "Save" }).click();
+  await expect(
+    alice.getByRole("heading", { name: "You asked to change the settings" }),
+  ).toBeVisible();
+  await expect(
+    alice.getByText("They'll be asked to answer it once they join."),
+  ).toBeVisible();
+  await expect(alice.getByTestId("settings")).toContainText("No read limit");
+
+  await bob.goto(url);
+  await expect(bob.getByRole("definition")).toHaveText([
+    "1 week",
+    "5",
+    "No limit",
+  ]);
+  await expect(bob.getByTestId("invite-request")).toHaveText(
+    "They also want to change time to read to 1 minute. You can answer once you've joined.",
+  );
+  await bob.getByLabel("Save this chat as").fill("Alice");
+  await bob.getByRole("button", { name: "Join chat" }).click();
+  await expect(messages(bob)).toContainText("Lunch?");
+  await expect(
+    bob.getByRole("heading", { name: "They want to change the settings" }),
+  ).toBeVisible();
+  await expect(composer(bob)).toBeDisabled();
+  await bob.getByRole("button", { name: "Accept" }).click();
+  for (const page of [alice, bob]) {
+    await expect(page.getByTestId("settings")).toContainText(
+      "1 minute to read",
+    );
+  }
+  await expect(composer(bob)).toBeEnabled();
+});
+
+test("someone else opening an invite's chat page is sent to the invite", async ({
+  browser,
+}) => {
+  const alice = await (await browser.newContext()).newPage();
+  const bob = await (await browser.newContext()).newPage();
+  await signIn(alice, freshNumber());
+  await signIn(bob, freshNumber());
+  const url = await makeLink(alice, "Bob from work");
+  await bob.goto(url.replace("/join/", "/chat/"));
+  await expect(bob).toHaveURL(/\/join\/#/);
+  await expect(bob.getByRole("button", { name: "Join chat" })).toBeVisible();
+  await expect(bob.getByRole("button", { name: "Cancel invite" })).toHaveCount(
+    0,
+  );
+});
+
+test("the first message leaves the invite page at its expiry", async ({
+  browser,
+}) => {
+  const alice = await (await browser.newContext()).newPage();
+  const visitor = await (await browser.newContext()).newPage();
+  await signIn(alice, freshNumber());
+  const url = await makeLink(alice, "Bob from work");
+  const chatId = url.split("#")[1];
+  await send(alice, "Coffee later?");
+
+  // Sent an hour less ten seconds ago, with an hour's look-back.
+  await ageLatestMessage(chatId, 1 - 10 / 3600);
+  await visitor.goto(url);
+  await expect(visitor.getByTestId("invite-message")).toHaveText(
+    "Coffee later?",
+  );
+  await expect(visitor.getByTestId("invite-message-gone")).toHaveCount(0);
+  await expect(visitor.getByTestId("invite-message")).toHaveCount(0, {
+    timeout: 20_000,
+  });
+  await expect(visitor.getByTestId("invite-message-gone")).toBeVisible();
+  await visitor.reload();
+  await expect(visitor.getByTestId("invite-message-gone")).toBeVisible();
+  await expect(visitor.getByTestId("invite-message")).toHaveCount(0);
+});
+
 test("the creator can cancel a link nobody has opened", async ({ browser }) => {
   const alice = await (await browser.newContext()).newPage();
   const bob = await (await browser.newContext()).newPage();
@@ -304,7 +488,7 @@ test("a member renames their private title from the chat's menu", async ({
   await expect(alice.getByRole("menu")).toHaveCount(0);
   await expect(options).toBeFocused();
   await fromMenu(alice, "Rename");
-  await alice.getByLabel("Your name for this chat").fill("Sam, the baker");
+  await alice.getByLabel("Name for this chat").fill("Sam, the baker");
   await alice.getByRole("button", { name: "Save" }).click();
   await expect(
     alice.getByRole("heading", { name: "Sam, the baker" }),

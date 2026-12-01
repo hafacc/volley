@@ -77,6 +77,8 @@ export interface Chat extends TimeSettings {
   proposal: Proposal | null;
   /** When either member last proposed; the rules allow one a minute. Absent on older chats. */
   lastProposalAt?: Timestamp | null;
+  /** The name the invite shows as its sender while OPEN; blank for none. Gone once joined. */
+  inviterName?: string;
   /** When the link was made. */
   createdAt: Timestamp | null;
   /** When someone joined. */
