@@ -1,5 +1,6 @@
 import {
   collection,
+  type FirestoreError,
   getDocFromServer,
   onSnapshot,
   query,
@@ -57,22 +58,69 @@ export function watchChat(
   );
 }
 
+/** How long to wait before listening again after each failure in a row. */
+const RETRY_DELAYS_MILLIS = [1_000, 5_000, 30_000];
+
+/**
+ * Keep a listener alive: a Firestore listener that errors never fires again,
+ * so this attaches a new one after a pause, longer for each failure in a
+ * row. A refused read is final.
+ */
+function resubscribing(
+  label: string,
+  subscribe: (
+    succeed: () => void,
+    fail: (error: FirestoreError) => void,
+  ) => Unsubscribe,
+): Unsubscribe {
+  let stop: Unsubscribe = () => {};
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let failures = 0;
+  let stopped = false;
+  const attach = (): void => {
+    stop = subscribe(
+      () => {
+        failures = 0;
+      },
+      (error) => {
+        console.error(label, error);
+        if (stopped || errorCode(error) === "permission-denied") return;
+        const delay =
+          RETRY_DELAYS_MILLIS[
+            Math.min(failures, RETRY_DELAYS_MILLIS.length - 1)
+          ];
+        failures += 1;
+        retry = setTimeout(attach, delay);
+      },
+    );
+  };
+  attach();
+  return () => {
+    stopped = true;
+    clearTimeout(retry);
+    stop();
+  };
+}
+
 /** Follow every chat the user is a member of. */
 export function watchMyChats(
   uid: string,
   handle: (chats: Chat[]) => void,
 ): Unsubscribe {
-  return onSnapshot(
-    query(collection(db(), "chats"), where("members", "array-contains", uid)),
-    (snapshot) => {
-      handle(
-        snapshot.docs.flatMap((entry) => {
-          const chat = chatFrom(entry);
-          return chat === null ? [] : [chat];
-        }),
-      );
-    },
-    (error) => console.error("watch my chats", error),
+  return resubscribing("watch my chats", (succeed, fail) =>
+    onSnapshot(
+      query(collection(db(), "chats"), where("members", "array-contains", uid)),
+      (snapshot) => {
+        succeed();
+        handle(
+          snapshot.docs.flatMap((entry) => {
+            const chat = chatFrom(entry);
+            return chat === null ? [] : [chat];
+          }),
+        );
+      },
+      fail,
+    ),
   );
 }
 
@@ -81,22 +129,25 @@ export function watchMyTitles(
   uid: string,
   handle: (titles: ChatTitle[], fromServer: boolean) => void,
 ): Unsubscribe {
-  return onSnapshot(
-    collection(db(), "users", uid, "chats"),
-    (snapshot) => {
-      handle(
-        snapshot.docs.map((entry) => {
-          const data = entry.data({ serverTimestamps: "estimate" });
-          return {
-            id: entry.id,
-            title: String(data.title ?? ""),
-            createdAt: data.createdAt ?? null,
-          };
-        }),
-        !snapshot.metadata.fromCache,
-      );
-    },
-    (error) => console.error("watch my titles", error),
+  return resubscribing("watch my titles", (succeed, fail) =>
+    onSnapshot(
+      collection(db(), "users", uid, "chats"),
+      (snapshot) => {
+        succeed();
+        handle(
+          snapshot.docs.map((entry) => {
+            const data = entry.data({ serverTimestamps: "estimate" });
+            return {
+              id: entry.id,
+              title: String(data.title ?? ""),
+              createdAt: data.createdAt ?? null,
+            };
+          }),
+          !snapshot.metadata.fromCache,
+        );
+      },
+      fail,
+    ),
   );
 }
 
@@ -109,7 +160,8 @@ export async function chatOver(chatId: string): Promise<boolean> {
 /**
  * Follow a chat's readable messages, sorted oldest first. A refusal steps the
  * query's floor further past the device clock, for a clock running slow; see
- * `QUERY_LEADS_MILLIS`.
+ * `QUERY_LEADS_MILLIS`. A refusal after the server has answered starts over
+ * from the first step with a fresh floor.
  */
 export function watchMessages(
   chatId: string,
@@ -120,6 +172,9 @@ export function watchMessages(
   let stop: Unsubscribe = () => {};
   let stopped = false;
   const attach = (attempt: number): void => {
+    // Once the server has answered, a refusal means the floor has fallen
+    // behind (a reconnect listens again with it), not a slow clock.
+    let answered = false;
     stop = onSnapshot(
       liveMessages(db(), chatId, lastSeq, QUERY_LEADS_MILLIS[attempt]),
       { includeMetadataChanges: true },
@@ -128,11 +183,14 @@ export function watchMessages(
         messages.sort(
           (left, right) => left.sentAt.toMillis() - right.sentAt.toMillis(),
         );
+        if (!snapshot.metadata.fromCache) answered = true;
         handle(messages, !snapshot.metadata.fromCache);
       },
       (error) => {
         if (stopped) {
           return;
+        } else if (errorCode(error) === "permission-denied" && answered) {
+          attach(0);
         } else if (
           errorCode(error) === "permission-denied" &&
           attempt + 1 < QUERY_LEADS_MILLIS.length

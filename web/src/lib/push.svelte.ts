@@ -49,18 +49,41 @@ function writeStored(key: string, value: string | null): void {
 /** This device's notification state. */
 export const push = new Push();
 
+/** Whether this is an iPhone or iPad, including iPadOS asking for desktop pages. */
+export function isIos(): boolean {
+  return (
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+  );
+}
+
 /**
  * Whether this is an iPhone or iPad browser tab rather than a Home Screen
  * app: iOS only lets an installed web app receive pushes.
  */
 export function isIosBrowserTab(): boolean {
-  const ios =
-    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   const standalone =
     window.matchMedia("(display-mode: standalone)").matches ||
     (navigator as { standalone?: boolean }).standalone === true;
-  return ios && !standalone;
+  return isIos() && !standalone;
+}
+
+/**
+ * Which kind of iOS browser this is, for the Add to Home Screen steps:
+ * Safari, another browser (which can add to the Home Screen too), or a
+ * browser inside another app, which can't.
+ */
+export function iosBrowser(): "safari" | "other" | "in-app" {
+  const agent = navigator.userAgent;
+  // Apps showing pages in their own web view drop Safari's token; the
+  // Google app keeps it but names itself.
+  if (!agent.includes("Safari/") || /\bGSA\//.test(agent)) {
+    return "in-app";
+  } else if (/CriOS|FxiOS|EdgiOS|OPiOS/.test(agent)) {
+    return "other";
+  } else {
+    return "safari";
+  }
 }
 
 async function supported(): Promise<boolean> {

@@ -4,9 +4,14 @@
   import { signOut } from "#lib/auth.ts";
   import { BASE_PATH } from "#lib/base.ts";
   import EmulatorBadge from "#lib/components/emulator-badge.svelte";
+  import { configured } from "#lib/firebase.ts";
+  import { startInstall } from "#lib/install.svelte.ts";
+  import { reconnectOnResume } from "#lib/resume.svelte.ts";
   import { session, startSession } from "#lib/session.svelte.ts";
   import { shell } from "#lib/shell.svelte.ts";
   import {
+    INVITE_DESCRIPTION,
+    INVITE_TITLE,
     OG_IMAGE,
     PRIVATE_ROUTES,
     SITE_DESCRIPTION,
@@ -23,6 +28,10 @@
   let { children } = $props();
 
   $effect(() => startSession());
+  $effect(() => startInstall());
+  $effect(() =>
+    configured() && session.user ? reconnectOnResume() : undefined,
+  );
   // The splash from app.html covers the page until its first real screen is
   // ready: once auth has answered, or, for the chat list and a chat, once
   // their own data has arrived (those pages hide it themselves). It never
@@ -41,6 +50,10 @@
   });
 
   const indexed = $derived(!PRIVATE_ROUTES.has(page.route.id ?? ""));
+  // An invite link's preview speaks to the person invited.
+  const invite = $derived(page.route.id === "/join");
+  const title = $derived(invite ? INVITE_TITLE : SITE_TITLE);
+  const description = $derived(invite ? INVITE_DESCRIPTION : SITE_DESCRIPTION);
   // An invite link's preview shows its own address; the fragment never
   // reaches a server, so the path is the whole of it.
   const pageUrl = $derived(`${SITE_URL}${page.url.pathname}`);
@@ -80,8 +93,8 @@
 </script>
 
 <svelte:head>
-  <title>{SITE_TITLE}</title>
-  <meta name="description" content={SITE_DESCRIPTION}>
+  <title>{title}</title>
+  <meta name="description" content={description}>
   {#if indexed}
     <link rel="canonical" href={pageUrl}>
   {:else}
@@ -90,16 +103,16 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content={pageUrl}>
   <meta property="og:site_name" content={SITE_NAME}>
-  <meta property="og:title" content={SITE_TITLE}>
-  <meta property="og:description" content={SITE_DESCRIPTION}>
+  <meta property="og:title" content={title}>
+  <meta property="og:description" content={description}>
   <meta property="og:image" content={OG_IMAGE.url}>
   <meta property="og:image:width" content={String(OG_IMAGE.width)}>
   <meta property="og:image:height" content={String(OG_IMAGE.height)}>
   <meta property="og:image:alt" content={OG_IMAGE.alt}>
   <meta property="og:locale" content="en_US">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content={SITE_TITLE}>
-  <meta name="twitter:description" content={SITE_DESCRIPTION}>
+  <meta name="twitter:title" content={title}>
+  <meta name="twitter:description" content={description}>
   <meta name="twitter:image" content={OG_IMAGE.url}>
   {#if indexed}
     {@html jsonLd}

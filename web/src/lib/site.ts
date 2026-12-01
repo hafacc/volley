@@ -10,6 +10,16 @@ export const SITE_TITLE = "volley: take turns, one message each";
 /** The one-sentence description used by search results and previews. */
 export const SITE_DESCRIPTION =
   "A turn-based chat for two people: one message each, back and forth. Sign in with a phone number and invite one person with a link.";
+/** The title of an invite link's page and preview. */
+export const INVITE_TITLE = "You're invited to chat on volley";
+/** The description of an invite link's page and preview. */
+export const INVITE_DESCRIPTION =
+  "Take turns, one message each, just the two of you. Tap to join the chat.";
+/** The words the share sheet sends along with an invite link. */
+export const INVITE_SHARE = {
+  title: "Chat with me on volley",
+  text: "Let's take turns on volley: one message each.",
+} as const;
 /** The link-preview image, 1200 by 630. */
 export const OG_IMAGE = {
   url: `${SITE_URL}/og.png`,

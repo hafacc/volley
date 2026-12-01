@@ -1,8 +1,11 @@
 <script lang="ts">
+  import { browser } from "$app/env";
   import { unfold } from "../motion";
   import {
     checkPush,
     dismissPushBanner,
+    iosBrowser,
+    isIos,
     push,
     turnOffPush,
     turnOnPush,
@@ -14,6 +17,9 @@
   let { uid, place }: { uid: string; place: "banner" | "footer" } = $props();
 
   let showSteps = $state(false);
+  // Read once: neither changes while the page is open.
+  const ios = browser && isIos();
+  const browserKind = ios ? iosBrowser() : "safari";
 
   $effect(() => {
     if (place === "banner") checkPush(uid);
@@ -49,7 +55,11 @@
         {#if push.status === "install"}
           Add volley to your Home Screen to get notifications
         {:else if push.status === "blocked"}
-          Notifications are blocked in this browser's site settings
+          {#if ios}
+            Notifications are off for volley in Settings › Notifications
+          {:else}
+            Notifications are blocked in this browser's site settings
+          {/if}
         {:else}
           Get notified when it's your turn
         {/if}
@@ -95,9 +105,25 @@
     </div>
     {#if push.status === "install" && showSteps}
       <p class="pr-4 pb-3 pl-12 text-sm text-muted" transition:unfold>
-        In Safari, tap <span class="font-semibold text-ink">Share</span>, then
-        <span class="font-semibold text-ink">Add to Home Screen</span>, and open
-        volley from there.
+        {#if browserKind === "in-app"}
+          This app's browser can't add to the Home Screen. Open volley in
+          <span class="font-semibold text-ink">Safari</span>, tap
+          <span class="font-semibold text-ink">Share</span> (in the menu beside
+          the address), then
+          <span class="font-semibold text-ink">Add to Home Screen</span> (under
+          View More), and open volley from there.
+        {:else if browserKind === "other"}
+          In your browser's <span class="font-semibold text-ink">Share</span>
+          menu, choose
+          <span class="font-semibold text-ink">Add to Home Screen</span> (under
+          View More), and open volley from there.
+        {:else}
+          In Safari, tap <span class="font-semibold text-ink">Share</span> (in
+          the menu beside the address), then
+          <span class="font-semibold text-ink">Add to Home Screen</span> (under
+          View More), and open volley from there.
+        {/if}
+        You'll sign in again there.
       </p>
     {/if}
     {#if push.failure}

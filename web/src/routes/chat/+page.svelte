@@ -20,6 +20,7 @@
   import { idFromHash, shareUrl } from "#lib/links.ts";
   import { type ChatState, watchChat, watchMessages } from "#lib/live.ts";
   import { rise, soften, unfold } from "#lib/motion.ts";
+  import { resumes } from "#lib/resume.svelte.ts";
   import { session } from "#lib/session.svelte.ts";
   import {
     countdown,
@@ -28,6 +29,7 @@
     sameSettings,
   } from "#lib/settings.ts";
   import { shell } from "#lib/shell.svelte.ts";
+  import { INVITE_SHARE } from "#lib/site.ts";
   import { hideSplash } from "#lib/splash.ts";
   import { canSend, isMissed, missedMessages, turnSide } from "#lib/status.ts";
   import type { Chat, Message, TimeSettings } from "#lib/types.ts";
@@ -47,6 +49,7 @@
     settleFromUnseen,
     titleRef,
   } from "#lib/writes.ts";
+  import { browser } from "$app/env";
   import { goto } from "$app/navigation";
 
   let chatId = $state<string | null | undefined>(undefined);
@@ -75,6 +78,7 @@
   });
   let confirmingEnd = $state(false);
   let copied = $state(false);
+  const canShare = browser && typeof navigator.share === "function";
   let field: HTMLTextAreaElement | undefined = $state();
   let scroller: HTMLDivElement | undefined = $state();
   let content: HTMLDivElement | undefined = $state();
@@ -285,6 +289,9 @@
     if (!chatId || !uid || !joined) return;
     const watchedId = chatId;
     const watchedSeq = lastSeq;
+    // After a reconnect the old query's time floor has passed, and the rules
+    // refuse it, so a fresh one replaces it.
+    resumes.count;
     messagesFailed = false;
     return watchMessages(
       watchedId,
@@ -509,6 +516,18 @@
     }
   }
 
+  // The share sheet must open within the tap, so nothing is awaited first.
+  async function shareInvite(url: string): Promise<void> {
+    try {
+      await navigator.share({ ...INVITE_SHARE, url });
+    } catch (error) {
+      // Closing the sheet is a choice, not a failure.
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      console.warn("share", error);
+      await copyLink(url);
+    }
+  }
+
   function timer(message: Message): { text: string; share: number } | null {
     const secondsLeft = (message.expiresAt.toMillis() - now) / 1000;
     if (message.openedAt !== null && message.viewSeconds > 0) {
@@ -641,9 +660,18 @@
               value={url}
               onfocus={(event) => event.currentTarget.select()}
             >
-            <Button wide onclick={() => copyLink(url)}>
-              {copied ? "Copied" : "Copy invite link"}
-            </Button>
+            {#if canShare}
+              <Button wide onclick={() => shareInvite(url)}
+                >Share invite</Button
+              >
+              <Button variant="quiet" wide onclick={() => copyLink(url)}>
+                {copied ? "Copied" : "Copy invite link"}
+              </Button>
+            {:else}
+              <Button wide onclick={() => copyLink(url)}>
+                {copied ? "Copied" : "Copy invite link"}
+              </Button>
+            {/if}
             <Button
               variant="danger"
               wide

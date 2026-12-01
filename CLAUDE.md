@@ -209,10 +209,19 @@ logs never see a share link's secret.
   reports as dead. Payloads carry the chat id, the recipient's title and the status line, never
   message text. `web/static/sw.js` builds the notification itself and shows one for every push
   (Safari revokes permission otherwise), tagged by chat id so they replace each other, opening
-  `/chat/#<id>` on tap; it does nothing else (no caching). The web side (`src/lib/push.svelte.ts`,
+  `/chat/#<id>` on tap; it does nothing else (no caching). Android's status bar shows its `badge`,
+  `static/badge-96.png`: the logo's two bars in white on transparent, rendered from
+  `static/badge.svg` with `rsvg-convert`. The web side (`src/lib/push.svelte.ts`,
   `notify-control.svelte`) offers "Turn on notifications" on the chat list (a tap, then permission,
-  then an FCM token saved under `users/{uid}/devices`), a way to turn them off, and on an iPhone
-  Safari tab explains Add to Home Screen instead, since iOS only pushes to installed web apps.
+  then an FCM token saved under `users/{uid}/devices`), a way to turn them off, and in an iPhone or
+  iPad browser tab explains Add to Home Screen instead, since iOS only pushes to installed web apps.
+  The steps depend on the browser (`iosBrowser`): Safari (Share, found in the menu beside the
+  address since iOS 26, then Add to Home Screen under the share sheet's View More), another
+  browser (its Share menu; Chrome, Firefox and Edge can add to the Home Screen too), or a browser
+  inside another app (no Safari token in the user agent, or the Google app), which can't, so it
+  says to open Safari.
+  Each says the person signs in again in the installed app, which has its own storage. Blocked on
+  iOS points at Settings › Notifications.
   Signing out deletes this device's record and its FCM token side by side first, waiting at most
   two seconds (offline the record's delete can't finish),
   then signs out anyway. `VAPID_KEY` in `src/lib/firebase.ts` blank hides it all; the emulators get
@@ -226,6 +235,32 @@ logs never see a share link's secret.
 
 - **No disk cache.** Firestore uses `memoryLocalCache`: messages are meant to disappear, so none
   are persisted to IndexedDB where they would outlive their expiry.
+
+- **Reconnecting after the background.** A phone that suspends a tab or Home Screen app can bring
+  it back with Firestore's connection dead and no error, so listeners wait forever.
+  `reconnectOnResume` (`src/lib/resume.svelte.ts`, started by the layout while signed in) turns
+  Firestore's network off and on when the page returns after 10 s or more hidden, or from the
+  back-forward cache; listeners stay attached and listen again. The SDK itself handles `online`.
+  A listener listens again with its old bounds, so the chat screen's messages query, whose
+  `expiresAt` floor is a time now past, is rebuilt: it reads `resumes.count`, which each
+  reconnect steps. And a refusal after the server has answered a messages query restarts the
+  lead at its first step with a fresh floor, rather than stepping on as for a slow clock.
+  The chat list's listeners also re-attach after an error (1 s, 5 s, then every 30 s; a refused
+  read is final), and its clock catches up as soon as the page is visible.
+
+- **Installing on Android.** `app.html` catches Chrome's `beforeinstallprompt` before the app
+  loads and holds it; `src/lib/install.svelte.ts` then shows "Install volley" at the foot of the
+  chat list, which opens Chrome's dialog. It never shows once installed (Chrome stops offering)
+  or in a standalone window. Installing isn't needed for notifications on Android. The manifest's
+  `id` is fixed at `/`.
+
+- **Invites.** The invite sheet's main button is "Share invite" where the browser has the share
+  sheet (`navigator.share`, with generic words in `INVITE_SHARE`, falling back to copying), with
+  "Copy invite link" below it; elsewhere it is "Copy invite link". The chat id is in the fragment,
+  so a preview can't differ per invite: `/join/` gets its own title and description
+  (`INVITE_TITLE`, `INVITE_DESCRIPTION` in `src/lib/site.ts`), and every page shares
+  `static/og.png`, drawn by `bun run og` (`scripts/og-image.ts`, the installed Chrome with the app's
+  fonts) with everything in the middle square, since WhatsApp's small preview crops to one.
 
 ## Design
 
@@ -290,6 +325,7 @@ bun run test      # pure unit tests (tests/time.test.ts, tests/auth-errors.test.
 bun run rules     # Firestore rules suite (tests/rules.test.ts) on the emulator, project demo-volley-rules
 bun run e2e       # Playwright, two/three browser contexts, against `bun dev:emulated` (port 3001)
 bun run export    # static build into out/
+bun run og        # redraws static/og.png in the installed Chrome, then shrinks it (oxipng)
 bun run screens   # builds, then screenshots every screen and state into $SHOTS_DIR (default e2e/shots/)
 bun dev:emulated  # dev server on :3001 against Auth + Firestore emulators (project demo-volley)
                   # (--bypass-lock, so it runs beside a `bun dev` on :5173)

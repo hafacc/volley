@@ -64,7 +64,9 @@ test("an iPhone browser tab is told to add volley to the Home Screen", async ({
   const banner = page.getByTestId("notify-banner");
   await expect(banner).toContainText("Add volley to your Home Screen");
   await banner.getByRole("button", { name: "How" }).click();
-  await expect(banner).toContainText("Add to Home Screen, and open");
+  await expect(banner).toContainText(
+    "Add to Home Screen (under View More), and open",
+  );
   await expect(
     banner.getByRole("button", { name: "Turn on notifications" }),
   ).toHaveCount(0);

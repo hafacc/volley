@@ -124,6 +124,15 @@
         }
       </style>
     </noscript>
+    <!-- Chrome may offer installing before the app's code has loaded; keep
+         the offer for the chat list's "Install volley" (lib/install.svelte.ts)
+         instead of Chrome's own bar. -->
+    <script>
+      addEventListener("beforeinstallprompt", (event) => {
+        event.preventDefault();
+        window.volleyInstallPrompt = event;
+      });
+    </script>
     %sveltekit.head%
   </head>
   <body>

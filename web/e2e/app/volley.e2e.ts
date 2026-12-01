@@ -6,7 +6,7 @@ import {
   readFields,
   textedCode,
 } from "../emulators.ts";
-import { freshNumber, signIn } from "../fixtures.ts";
+import { freshNumber, openHome, signIn } from "../fixtures.ts";
 
 function composer(page: Page) {
   return page.getByRole("textbox", { name: "Message" });
@@ -321,7 +321,7 @@ test("a failed sign-in says why under the field, and a retry works", async ({
   browser,
 }) => {
   const page = await (await browser.newContext()).newPage();
-  await page.goto("/");
+  await openHome(page);
   await page.getByLabel("Phone number").fill(freshNumber().slice(2));
   const send = page.getByRole("button", { name: "Text me a code" });
 
@@ -370,7 +370,7 @@ test("the code field keeps six digits, pastes, and signs in once whole", async (
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const page = await context.newPage();
   const number = freshNumber();
-  await page.goto("/");
+  await openHome(page);
   await page.getByLabel("Phone number").fill(number.slice(2));
   await page.getByRole("button", { name: "Text me a code" }).click();
   await expect.poll(() => textedCode(number)).toBeTruthy();
@@ -459,7 +459,7 @@ test("switching chats by link shows nothing of the one before", async ({
 test("the number field formats as it's typed and backspaces through it", async ({
   page,
 }) => {
-  await page.goto("/");
+  await openHome(page);
   const field = page.getByLabel("Phone number");
   await field.pressSequentially("2025550123");
   await expect(field).toHaveValue("(202) 555-0123");

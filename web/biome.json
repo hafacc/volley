@@ -10,6 +10,7 @@
       "src/**/*.{ts,svelte,css,html}",
       "tests/**/*.ts",
       "e2e/**/*.ts",
+      "scripts/**/*.ts",
       "static/sw.js",
       "*.{json,js,ts}"
     ],
