@@ -145,6 +145,89 @@ test("two people volley from a link to the end of the chat", async ({
   await expect(bob.getByText("This invite no longer works.")).toBeVisible();
 });
 
+test("a tapped setting opens the picker, and a pending change is revised or countered", async ({
+  browser,
+}) => {
+  const alice = await (await browser.newContext()).newPage();
+  const bob = await (await browser.newContext()).newPage();
+  await signIn(alice, freshNumber());
+  await signIn(bob, freshNumber());
+  const url = await makeLink(alice, "Bob from work");
+  await join(bob, url, "Alice from work");
+  const pill = (page: Page, name: string) =>
+    page.getByTestId("settings").getByRole("button", { name });
+
+  await pill(alice, "Time to read: No limit").click();
+  await expect(
+    alice.getByRole("heading", { name: "Change the settings" }),
+  ).toBeVisible();
+  await expect(
+    alice.getByRole("group", { name: "Time to read" }).getByRole("radio", {
+      name: "No limit",
+    }),
+  ).toBeFocused();
+  await choose(alice, "Time to read", "1 minute");
+  await alice.getByRole("button", { name: "Ask them" }).click();
+  await expect(
+    bob.getByRole("heading", { name: "They want to change the settings" }),
+  ).toBeVisible();
+  await expect(
+    pill(bob, "Time to read: No limit, asked to change to 1 minute"),
+  ).toBeVisible();
+
+  // Revising starts from the pending request and replaces it in place.
+  await pill(alice, "Messages kept: 5").click();
+  await expect(
+    alice.getByRole("heading", { name: "Change your request" }),
+  ).toBeVisible();
+  await expect(
+    alice.getByRole("group", { name: "Time to read" }).getByRole("radio", {
+      name: "1 minute",
+    }),
+  ).toBeChecked();
+  await choose(alice, "Messages kept", "3");
+  await alice.getByRole("button", { name: "Update request" }).click();
+  await expect(
+    bob.getByRole("heading", { name: "They changed the request" }),
+  ).toBeVisible();
+  await expect(bob.getByRole("definition")).toHaveText([
+    /5\s+3/,
+    /No limit\s+1 minute/,
+  ]);
+
+  // Countering replaces it with Bob's, which Alice then answers.
+  await bob.getByRole("button", { name: "Suggest something else" }).click();
+  await choose(bob, "Time to read", "1 hour");
+  await bob.getByRole("button", { name: "Send instead" }).click();
+  await expect(
+    alice.getByRole("heading", { name: "They changed the request" }),
+  ).toBeVisible();
+  await expect(composer(alice)).toBeDisabled();
+
+  // Accepting a version replaced meanwhile is refused.
+  await alice.context().setOffline(true);
+  await bob.getByRole("button", { name: "Change", exact: true }).click();
+  await choose(bob, "Time to read", "10 seconds");
+  await bob.getByRole("button", { name: "Update request" }).click();
+  await alice.getByRole("button", { name: "Accept" }).click();
+  await alice.context().setOffline(false);
+  await expect(
+    alice.getByText("Their request just changed. Check it and answer again."),
+  ).toBeVisible();
+  await expect(alice.getByRole("definition")).toHaveText([
+    /5\s+3/,
+    /No limit\s+10 seconds/,
+  ]);
+  await alice.getByRole("button", { name: "Accept" }).click();
+  for (const page of [alice, bob]) {
+    await expect(page.getByTestId("settings")).toContainText("Latest 3 kept");
+    await expect(page.getByTestId("settings")).toContainText(
+      "10 seconds to read",
+    );
+  }
+  await expect(composer(alice)).toBeEnabled();
+});
+
 test("the creator can cancel a link nobody has opened", async ({ browser }) => {
   const alice = await (await browser.newContext()).newPage();
   const bob = await (await browser.newContext()).newPage();

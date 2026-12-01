@@ -1,18 +1,46 @@
 <script lang="ts">
+  import { prefersReducedMotion } from "svelte/motion";
+  import { calm } from "../motion";
   import { SETTING_GROUPS } from "../settings";
   import type { TimeSettings } from "../types";
 
+  // `focus` names the setting to bring into view and focus once the picker
+  // has opened, as tapping its pill asks.
   let {
     value = $bindable(),
     disabled = false,
-  }: { value: TimeSettings; disabled?: boolean } = $props();
+    focus = null,
+  }: {
+    value: TimeSettings;
+    disabled?: boolean;
+    focus?: keyof TimeSettings | null;
+  } = $props();
 
   const uid = $props.id();
+  // Waits out the sheet's unfolding, which would otherwise scroll it away.
+  const UNFOLD_MILLIS = 240;
+
+  function bringIntoView(fieldset: HTMLFieldSetElement): () => void {
+    const timer = setTimeout(() => {
+      fieldset.scrollIntoView({
+        block: "center",
+        behavior: prefersReducedMotion.current ? "instant" : "smooth",
+      });
+      fieldset
+        .querySelector<HTMLInputElement>("input:checked")
+        ?.focus({ preventScroll: true });
+    }, calm(UNFOLD_MILLIS));
+    return () => clearTimeout(timer);
+  }
 </script>
 
 <div class="flex flex-col gap-5">
   {#each SETTING_GROUPS as group (group.key)}
-    <fieldset {disabled}>
+    <fieldset
+      {disabled}
+      {@attach (fieldset) =>
+        focus === group.key ? bringIntoView(fieldset) : undefined}
+    >
       <legend class="font-semibold">{group.name}</legend>
       <p class="mb-2 text-sm text-muted">{group.hint}</p>
       <div

@@ -50,6 +50,7 @@ import {
   proposeSettings,
   removeDevice,
   renameTitle,
+  replaceProposal,
   saveDevice,
   sendMessage,
   settleExpiry,
@@ -630,6 +631,11 @@ describe("firestore rules", () => {
       viewSeconds: 60,
       maxVolleys: 0,
     };
+    const QUICK_READ: TimeSettings = {
+      lookBackSeconds: 86400,
+      viewSeconds: 10,
+      maxVolleys: 0,
+    };
 
     it("block sending for both members until answered", async () => {
       await joined();
@@ -713,6 +719,59 @@ describe("firestore rules", () => {
         updateDoc(chatRef(database, CHAT), { lastProposalAt: deleteField() }),
       );
       await assertSucceeds(proposeSettings(phoned(ALICE), ALICE, CHAT, WEEK));
+    });
+
+    it("let the proposer revise a pending proposal in place, at once and again", async () => {
+      await joined();
+      await proposeSettings(phoned(ALICE), ALICE, CHAT, WEEK);
+      const asked = await chatNow();
+      await assertSucceeds(
+        replaceProposal(phoned(ALICE), ALICE, CHAT, QUICK_READ),
+      );
+      await assertSucceeds(replaceProposal(phoned(ALICE), ALICE, CHAT, WEEK));
+      const revised = await chatNow();
+      expect(revised?.proposal.byUid).toBe(ALICE);
+      expect(revised?.proposal.viewSeconds).toBe(WEEK.viewSeconds);
+      expect(revised?.lastProposalAt).toEqual(asked?.lastProposalAt);
+      await assertFails(send(phoned(BOB), BOB, DAY, "still paused"));
+    });
+
+    it("let the other member counter, which the proposer then answers", async () => {
+      await joined();
+      await proposeSettings(phoned(ALICE), ALICE, CHAT, WEEK);
+      await assertSucceeds(replaceProposal(phoned(BOB), BOB, CHAT, QUICK_READ));
+      const countered = (await chatNow())?.proposal;
+      expect(countered.byUid).toBe(BOB);
+      await assertFails(acceptProposal(phoned(BOB), CHAT, countered));
+      await assertSucceeds(acceptProposal(phoned(ALICE), CHAT, countered));
+      expect((await chatNow())?.viewSeconds).toBe(QUICK_READ.viewSeconds);
+    });
+
+    it("refuse accepting a version that was since replaced", async () => {
+      await joined();
+      await proposeSettings(phoned(ALICE), ALICE, CHAT, WEEK);
+      const seen = (await chatNow())?.proposal;
+      await replaceProposal(phoned(ALICE), ALICE, CHAT, QUICK_READ);
+      await assertFails(acceptProposal(phoned(BOB), CHAT, seen));
+      expect((await chatNow())?.lookBackSeconds).toBe(86400);
+    });
+
+    it("refuse replacing with nothing pending, the same values, no change, someone else's name, or a stranger", async () => {
+      await joined();
+      await assertFails(replaceProposal(phoned(ALICE), ALICE, CHAT, WEEK));
+      await proposeSettings(phoned(ALICE), ALICE, CHAT, WEEK);
+      await assertFails(replaceProposal(phoned(ALICE), ALICE, CHAT, WEEK));
+      await assertFails(replaceProposal(phoned(BOB), BOB, CHAT, DAY));
+      await assertFails(replaceProposal(phoned(BOB), ALICE, CHAT, QUICK_READ));
+      await assertFails(
+        replaceProposal(phoned(CAROL), CAROL, CHAT, QUICK_READ),
+      );
+      await assertFails(
+        updateDoc(chatRef(phoned(ALICE), CHAT), {
+          proposal: { ...QUICK_READ, byUid: ALICE, at: serverTimestamp() },
+          lastProposalAt: serverTimestamp(),
+        }),
+      );
     });
 
     it("refuse a second proposal, a no-op, someone else's name, or a stranger", async () => {

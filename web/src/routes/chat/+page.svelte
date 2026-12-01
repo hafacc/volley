@@ -32,7 +32,7 @@
   import { INVITE_SHARE } from "#lib/site.ts";
   import { hideSplash } from "#lib/splash.ts";
   import { canSend, isMissed, missedMessages, turnSide } from "#lib/status.ts";
-  import type { Chat, Message, TimeSettings } from "#lib/types.ts";
+  import type { Chat, Message, Proposal, TimeSettings } from "#lib/types.ts";
   import {
     acceptProposal,
     cancelChat,
@@ -44,6 +44,7 @@
     needsSettling,
     proposeSettings,
     renameTitle,
+    replaceProposal,
     sendMessage,
     settleExpiry,
     settleFromUnseen,
@@ -70,7 +71,8 @@
   let draft = $state("");
   let busy = $state(false);
   let failure = $state("");
-  let proposing = $state(false);
+  // The settings sheet, open on one setting when a pill was tapped.
+  let editing = $state<{ focus: keyof TimeSettings | null } | null>(null);
   let proposed = $state<TimeSettings>({
     lookBackSeconds: 0,
     viewSeconds: 0,
@@ -149,7 +151,7 @@
     messagesFailed = false;
     draft = "";
     failure = "";
-    proposing = false;
+    editing = null;
     confirmingEnd = false;
     copied = false;
     pinned = true;
@@ -457,13 +459,102 @@
     }
   }
 
-  function startProposing(current: Chat): void {
-    proposed = {
-      lookBackSeconds: current.lookBackSeconds,
-      viewSeconds: current.viewSeconds,
-      maxVolleys: current.maxVolleys,
+  // Starts from the pending request when there is one, so a revision or a
+  // counter edits what is on the table; tapping another pill while open only
+  // moves the focus.
+  function startEditing(
+    current: Chat,
+    focus: keyof TimeSettings | null = null,
+  ): void {
+    if (editing === null) {
+      proposed = settingsOf(current.proposal ?? current);
+    }
+    editing = { focus };
+    if (focus !== null) pinned = false;
+  }
+
+  function settingsOf(source: TimeSettings): TimeSettings {
+    return {
+      lookBackSeconds: source.lookBackSeconds,
+      viewSeconds: source.viewSeconds,
+      maxVolleys: source.maxVolleys,
     };
-    proposing = true;
+  }
+
+  // What the settings sheet does: ask anew, revise your own pending request,
+  // or answer theirs with something else.
+  function editMode(current: Chat): "propose" | "revise" | "counter" {
+    if (current.proposal === null) {
+      return "propose";
+    } else if (current.proposal.byUid === uid) {
+      return "revise";
+    } else {
+      return "counter";
+    }
+  }
+
+  // The settings sheet's main button. Picking exactly the current settings
+  // or their request turns it into the answer that means.
+  function editAction(current: Chat): {
+    label: string;
+    disabled: boolean;
+    run: () => Promise<void>;
+    failure: string | ((error: unknown) => string);
+  } {
+    const proposal = current.proposal;
+    const id = current.id;
+    const me = uid ?? "";
+    if (proposal === null) {
+      return {
+        label: "Ask them",
+        disabled: sameSettings(proposed, current),
+        run: () => proposeSettings(db(), me, id, proposed),
+        // The rules refuse a proposal within a minute of the last; the
+        // device clock can't say whether that was the reason.
+        failure: (error) =>
+          current.lastProposalAt && refused(error)
+            ? "Settings can change once a minute. Try again shortly."
+            : "Your change wasn't sent. Try again.",
+      };
+    } else if (sameSettings(proposed, current)) {
+      return {
+        label: proposal.byUid === me ? "Withdraw request" : "Decline",
+        disabled: false,
+        run: () => clearProposal(db(), id),
+        failure: "Your answer wasn't saved. Try again.",
+      };
+    } else if (proposal.byUid !== me && sameSettings(proposed, proposal)) {
+      return {
+        label: "Accept",
+        disabled: false,
+        run: () => acceptProposal(db(), id, proposal),
+        failure: acceptFailure,
+      };
+    } else {
+      return {
+        label: proposal.byUid === me ? "Update request" : "Send instead",
+        disabled: sameSettings(proposed, proposal),
+        run: () => replaceProposal(db(), me, id, proposed),
+        failure: "Your change wasn't sent. Try again.",
+      };
+    }
+  }
+
+  function refused(error: unknown): boolean {
+    return (error as { code?: string }).code === "permission-denied";
+  }
+
+  // Accepting names the values seen, so the rules refuse it if the request
+  // was replaced or withdrawn meanwhile. The chat as shown can't tell which:
+  // until the refusal lands it still reflects the accept.
+  function acceptFailure(error: unknown): string {
+    return refused(error)
+      ? "Their request just changed. Check it and answer again."
+      : "Your answer wasn't saved. Try again.";
+  }
+
+  function accept(current: Chat, proposal: Proposal): Promise<void> {
+    return act(() => acceptProposal(db(), current.id, proposal), acceptFailure);
   }
 
   async function saveTitle(event: SubmitEvent): Promise<void> {
@@ -477,8 +568,8 @@
     }, "The new name wasn't saved. Try again.");
   }
 
-  // Rename always; while joined, changing settings (unless a change is
-  // already open) and ending.
+  // Rename always; while joined, changing settings (or a pending request)
+  // and ending.
   function menuItems(current: Chat): MenuItem[] {
     const items: MenuItem[] = [
       {
@@ -490,10 +581,16 @@
       },
     ];
     if (current.status === "JOINED") {
-      if (!current.proposal && !proposing) {
+      if (editing === null) {
+        const mode = editMode(current);
         items.push({
-          label: "Change settings",
-          onselect: () => startProposing(current),
+          label:
+            mode === "propose"
+              ? "Change settings"
+              : mode === "revise"
+                ? "Change your request"
+                : "Suggest something else",
+          onselect: () => startEditing(current),
         });
       }
       items.push({
@@ -629,7 +726,13 @@
           <OptionsMenu label="Chat options" items={menuItems(chat)} />
         {/if}
       </div>
-      <SettingsPills settings={chat} />
+      <SettingsPills
+        settings={chat}
+        requested={chat.proposal}
+        onselect={chat.status === "JOINED"
+          ? (key) => startEditing(chat, key)
+          : undefined}
+      />
     </div>
     <div
       class="-mx-4 flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4"
@@ -752,14 +855,20 @@
             {/each}
           </ol>
 
-          {#if chat.proposal}
+          {#if chat.proposal && editing === null}
             {@const proposal = chat.proposal}
             {@const theirs = proposal.byUid !== uid}
+            {@const replaced =
+              chat.lastProposalAt != null &&
+              proposal.at !== null &&
+              !proposal.at.isEqual(chat.lastProposalAt)}
             <div transition:unfold>
               <Sheet tone="rose" class="flex flex-col gap-3">
                 <h2 class="font-display text-[1.375rem] leading-tight">
                   {theirs
-                    ? "They want to change the settings"
+                    ? replaced
+                      ? "They changed the request"
+                      : "They want to change the settings"
                     : "You asked to change the settings"}
                 </h2>
                 <dl class="flex flex-col gap-1">
@@ -784,16 +893,12 @@
                 <p class="text-sm text-muted">
                   Nobody can send until {theirs ? "you answer" : "they answer"}.
                 </p>
-                <div class="flex gap-2">
+                <div class="flex flex-wrap gap-2">
                   {#if theirs}
                     <Button
                       variant="ink"
                       disabled={busy}
-                      onclick={() =>
-                        act(
-                          () => acceptProposal(db(), chat.id, proposal),
-                          "Your answer wasn't saved. Try again.",
-                        )}
+                      onclick={() => accept(chat, proposal)}
                     >
                       Accept
                     </Button>
@@ -808,6 +913,13 @@
                     >
                       Decline
                     </Button>
+                    <Button
+                      variant="quiet"
+                      disabled={busy}
+                      onclick={() => startEditing(chat)}
+                    >
+                      Suggest something else
+                    </Button>
                   {:else}
                     <Button
                       variant="ink"
@@ -820,6 +932,13 @@
                     >
                       Withdraw
                     </Button>
+                    <Button
+                      variant="quiet"
+                      disabled={busy}
+                      onclick={() => startEditing(chat)}
+                    >
+                      Change
+                    </Button>
                   {/if}
                 </div>
               </Sheet>
@@ -827,46 +946,39 @@
           {/if}
 
           <div class="flex flex-col gap-3">
-            {#if proposing}
+            {#if editing !== null}
+              {@const mode = editMode(chat)}
+              {@const action = editAction(chat)}
               <div transition:unfold>
                 <Sheet class="flex flex-col gap-5">
                   <h2 class="font-display text-[1.375rem] leading-tight">
-                    Change the settings
+                    {mode === "propose"
+                      ? "Change the settings"
+                      : mode === "revise"
+                        ? "Change your request"
+                        : "Suggest something else"}
                   </h2>
-                  <SettingsPicker bind:value={proposed} />
+                  <SettingsPicker bind:value={proposed} focus={editing.focus} />
                   <p class="text-sm text-muted">
-                    Neither of you can send until they answer.
+                    {mode === "propose"
+                      ? "Sending pauses until they answer."
+                      : mode === "revise"
+                        ? "Your new version replaces the one they see."
+                        : "Your suggestion replaces theirs, and they answer it."}
                   </p>
                   <div class="flex gap-2">
                     <Button
                       variant="ink"
-                      disabled={busy ||
-                        chat.proposal !== null ||
-                        sameSettings(proposed, chat)}
+                      disabled={busy || action.disabled}
                       onclick={() =>
-                        act(
-                          async () => {
-                            await proposeSettings(
-                              db(),
-                              uid ?? "",
-                              chat.id,
-                              proposed,
-                            );
-                            proposing = false;
-                          },
-                          // The rules refuse a proposal within a minute of the last;
-                          // the device clock can't say whether that was the reason.
-                          (error) =>
-                            chat.lastProposalAt &&
-                            (error as { code?: string }).code ===
-                              "permission-denied"
-                              ? "Settings can change once a minute. Try again shortly."
-                              : "Your change wasn't sent. Try again.",
-                        )}
+                        act(async () => {
+                          await action.run();
+                          editing = null;
+                        }, action.failure)}
                     >
-                      Ask them
+                      {action.label}
                     </Button>
-                    <Button variant="quiet" onclick={() => (proposing = false)}>
+                    <Button variant="quiet" onclick={() => (editing = null)}>
                       Never mind
                     </Button>
                   </div>
