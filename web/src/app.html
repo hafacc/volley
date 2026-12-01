@@ -110,6 +110,14 @@
         }
       }
     </style>
+    <!-- The splash lifts only by script; without it, show the page. -->
+    <noscript>
+      <style>
+        #splash {
+          display: none;
+        }
+      </style>
+    </noscript>
     %sveltekit.head%
   </head>
   <body>

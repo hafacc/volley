@@ -15,6 +15,7 @@
   import { compareChats, statusLine, turnSide } from "#lib/status.ts";
   import type { Chat, ChatTitle } from "#lib/types.ts";
   import { titleRef } from "#lib/writes.ts";
+  import { browser } from "$app/env";
   import { goto } from "$app/navigation";
 
   let titles = $state.raw<ChatTitle[] | null>(null);
@@ -116,7 +117,9 @@
   <NotConfigured />
 {/if}
 
-{#if !session.ready}
+<!-- The static build holds the signed-out screen, so it reads without
+     JavaScript; with it, the splash covers the page until auth answers. -->
+{#if browser && !session.ready}
   <p class="text-muted">Loading…</p>
 {:else if !session.user}
   <section class="flex flex-col gap-6 pt-4">
