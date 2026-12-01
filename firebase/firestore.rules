@@ -1,0 +1,428 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Phone is the only way in, so a session without a phone identity is one
+    // volley never minted (an anonymous or scripted account on the public key).
+    function signedIn() {
+      return request.auth != null
+        && 'phone' in request.auth.token.firebase.identities;
+    }
+
+    function chatPath(chatId) {
+      return /databases/$(database)/documents/chats/$(chatId);
+    }
+
+    function messagePath(chatId, messageId) {
+      return /databases/$(database)/documents/chats/$(chatId)/messages/$(messageId);
+    }
+
+    function titlePath(uid, chatId) {
+      return /databases/$(database)/documents/users/$(uid)/chats/$(chatId);
+    }
+
+    // No limit for any time setting is stored as 0 seconds, and an expiry that
+    // never comes is this timestamp: a real date, so TTL accepts the field and
+    // the `expiresAt > now` read rule and query treat it like any other.
+    function forever() {
+      return timestamp.date(9999, 12, 31);
+    }
+
+    function lookBackOk(seconds) {
+      return seconds is int && seconds in [0, 3600, 86400, 604800];
+    }
+
+    function viewOk(seconds) {
+      return seconds is int && seconds in [0, 10, 60, 3600];
+    }
+
+    function maxVolleysOk(count) {
+      return count is int && count in [0, 1, 3, 5, 10, 25];
+    }
+
+    // The `dropsAtSeq` of a message no count limit drops: the largest integer
+    // a JavaScript client writes exactly.
+    function neverDrops() {
+      return 9007199254740991;
+    }
+
+    function changedOnly(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+
+    function isMember(chat) {
+      return request.auth.uid in chat.members;
+    }
+
+    // When a message stops being readable: the earlier of its look-back from
+    // sending and its time to view from first opening. Both settings are copied
+    // onto the message at send, so a later change of settings never reaches it.
+    function dueAt(message) {
+      let byLookBack = message.lookBackSeconds == 0
+        ? forever()
+        : message.sentAt + duration.value(message.lookBackSeconds, 's');
+      let byView = message.openedAt == null || message.viewSeconds == 0
+        ? forever()
+        : message.openedAt + duration.value(message.viewSeconds, 's');
+      return byView < byLookBack ? byView : byLookBack;
+    }
+
+    match /chats/{chatId} {
+      // The id is the share link's secret, so knowing it is what lets a
+      // stranger see an OPEN chat's settings. Once joined, only its two members
+      // can, which is how a third visitor learns the link is taken. A missing
+      // chat reads as missing and an ended one as its bare tombstone (see
+      // `ends()`), so the link page can tell "gone" from "taken".
+      allow get: if signedIn()
+        && (resource == null
+            || resource.data.status == 'ENDED'
+            || isMember(resource.data)
+            || resource.data.status == 'OPEN');
+
+      allow list: if signedIn() && isMember(resource.data);
+
+      // The private title travels in the same batch, so a chat never exists
+      // without its creator able to find it.
+      allow create: if signedIn()
+        && chatId.size() >= 20
+        && request.resource.data.keys().hasOnly([
+             'creatorUid', 'joinerUid', 'members', 'status', 'lookBackSeconds',
+             'viewSeconds', 'maxVolleys', 'lastSenderUid', 'lastMessageId',
+             'lastSentAt', 'lastSeq', 'unseen', 'seen', 'proposal',
+             'lastProposalAt', 'createdAt', 'joinedAt'])
+        && request.resource.data.keys().hasAll([
+             'creatorUid', 'joinerUid', 'members', 'status', 'lookBackSeconds',
+             'viewSeconds', 'maxVolleys', 'lastSenderUid', 'lastMessageId',
+             'lastSentAt', 'lastSeq', 'unseen', 'seen', 'proposal',
+             'lastProposalAt', 'createdAt', 'joinedAt'])
+        && request.resource.data.creatorUid == request.auth.uid
+        && request.resource.data.joinerUid == null
+        && request.resource.data.members == [request.auth.uid]
+        && request.resource.data.status == 'OPEN'
+        && lookBackOk(request.resource.data.lookBackSeconds)
+        && viewOk(request.resource.data.viewSeconds)
+        && maxVolleysOk(request.resource.data.maxVolleys)
+        && request.resource.data.lastSeq == 0
+        && request.resource.data.unseen == {}
+        && request.resource.data.seen == null
+        && request.resource.data.lastSenderUid == null
+        && request.resource.data.lastMessageId == null
+        && request.resource.data.lastSentAt == null
+        && request.resource.data.proposal == null
+        && request.resource.data.lastProposalAt == null
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.joinedAt == null
+        && existsAfter(titlePath(request.auth.uid, chatId));
+
+      allow update: if signedIn()
+        && (joins() || sends() || opens() || proposes() || accepts()
+            || clearsProposal() || ends());
+
+      // Never deleted: an ended or cancelled chat stays as a tombstone, so its
+      // id can't be created again and reach messages left behind.
+      allow delete: if false;
+
+      // The first other person through the link, once: OPEN is the only state
+      // this leaves from, and nothing returns to it.
+      function joins() {
+        return resource.data.status == 'OPEN'
+          && request.auth.uid != resource.data.creatorUid
+          && changedOnly(['joinerUid', 'members', 'status', 'joinedAt'])
+          && request.resource.data.joinerUid == request.auth.uid
+          && request.resource.data.members == [resource.data.creatorUid, request.auth.uid]
+          && request.resource.data.status == 'JOINED'
+          && request.resource.data.joinedAt == request.time
+          && existsAfter(titlePath(request.auth.uid, chatId));
+      }
+
+      // Half of sending: the turn passes to the other member, the sequence
+      // counter steps by one, the message is recorded as unseen, and the
+      // message named must be created in this same batch by this same sender.
+      // The message rule checks the other half.
+      //
+      // The unseen record is what lets both members learn a message expired
+      // before its recipient opened it, after the message itself is deleted.
+      // It copies exactly what decides that (send time, look-back, the count
+      // it drops at), so it can't be faked, and only opening the message
+      // removes it (`opens()`), so it can't be hidden.
+      function sends() {
+        let messageId = request.resource.data.lastMessageId;
+        let seq = resource.data.lastSeq + 1;
+        let unseenChange = request.resource.data.unseen.diff(resource.data.unseen);
+        return isMember(resource.data)
+          && resource.data.status == 'JOINED'
+          && resource.data.proposal == null
+          && resource.data.lastSenderUid != request.auth.uid
+          && changedOnly(['lastSenderUid', 'lastMessageId', 'lastSentAt', 'lastSeq', 'unseen'])
+          && request.resource.data.lastSenderUid == request.auth.uid
+          && request.resource.data.lastSeq == seq
+          && request.resource.data.lastSentAt == request.time
+          && messageId is string
+          && messageId.matches('^[A-Za-z0-9]{20}$')
+          && unseenChange.affectedKeys() == [messageId].toSet()
+          && unseenChange.addedKeys() == [messageId].toSet()
+          && request.resource.data.unseen[messageId] == {
+               'seq': seq,
+               'senderUid': request.auth.uid,
+               'sentAt': request.time,
+               'lookBackSeconds': resource.data.lookBackSeconds,
+               'dropsAtSeq': resource.data.maxVolleys == 0
+                 ? neverDrops()
+                 : seq + resource.data.maxVolleys
+             }
+          && !exists(messagePath(chatId, messageId))
+          && existsAfter(messagePath(chatId, messageId))
+          && getAfter(messagePath(chatId, messageId)).data.senderUid == request.auth.uid;
+      }
+
+      // Half of opening: the recipient's first open of a message removes its
+      // unseen record and must stamp that message's `openedAt` in the same
+      // batch. The message rule checks the other half, and refuses an expired
+      // or dropped message, so a missed message stays recorded as missed.
+      // `seen` copies the times that decide when the opened message expires,
+      // so the chat list can order by it without reading messages.
+      function opens() {
+        let seen = request.resource.data.seen;
+        let messageId = seen.messageId;
+        let message = getAfter(messagePath(chatId, messageId)).data;
+        let unseenChange = request.resource.data.unseen.diff(resource.data.unseen);
+        return isMember(resource.data)
+          && changedOnly(['unseen', 'seen'])
+          && messageId is string
+          && messageId in resource.data.unseen
+          && resource.data.unseen[messageId].senderUid != request.auth.uid
+          && unseenChange.affectedKeys() == [messageId].toSet()
+          && unseenChange.removedKeys() == [messageId].toSet()
+          && get(messagePath(chatId, messageId)).data.openedAt == null
+          && message.openedAt == request.time
+          && seen == {
+               'messageId': messageId,
+               'sentAt': message.sentAt,
+               'openedAt': request.time,
+               'lookBackSeconds': message.lookBackSeconds,
+               'viewSeconds': message.viewSeconds
+             };
+      }
+
+      // Either member, at any point in the turn order; it is not a turn. At
+      // most one a minute per chat, whoever asks: each one pushes to the other
+      // member, and `lastProposalAt` stays through accepting, declining and
+      // withdrawing. (A chat from before the field existed has none.)
+      function proposes() {
+        let proposal = request.resource.data.proposal;
+        let previous = resource.data.get('lastProposalAt', null);
+        return isMember(resource.data)
+          && resource.data.status == 'JOINED'
+          && resource.data.proposal == null
+          && changedOnly(['proposal', 'lastProposalAt'])
+          && request.resource.data.lastProposalAt == request.time
+          && (previous == null || request.time >= previous + duration.value(60, 's'))
+          && proposal.keys().hasOnly(['byUid', 'lookBackSeconds', 'viewSeconds', 'maxVolleys', 'at'])
+          && proposal.keys().hasAll(['byUid', 'lookBackSeconds', 'viewSeconds', 'maxVolleys', 'at'])
+          && proposal.byUid == request.auth.uid
+          && lookBackOk(proposal.lookBackSeconds)
+          && viewOk(proposal.viewSeconds)
+          && maxVolleysOk(proposal.maxVolleys)
+          && proposal.at == request.time
+          && (proposal.lookBackSeconds != resource.data.lookBackSeconds
+              || proposal.viewSeconds != resource.data.viewSeconds
+              || proposal.maxVolleys != resource.data.maxVolleys);
+      }
+
+      // Only the member who did not propose, and only to exactly what was
+      // proposed.
+      function accepts() {
+        let proposal = resource.data.proposal;
+        return isMember(resource.data)
+          && resource.data.status == 'JOINED'
+          && proposal != null
+          && proposal.byUid != request.auth.uid
+          && changedOnly(['proposal', 'lookBackSeconds', 'viewSeconds', 'maxVolleys'])
+          && request.resource.data.proposal == null
+          && request.resource.data.lookBackSeconds == proposal.lookBackSeconds
+          && request.resource.data.viewSeconds == proposal.viewSeconds
+          && request.resource.data.maxVolleys == proposal.maxVolleys;
+      }
+
+      // Declining (the other member) and withdrawing (the proposer) are the same
+      // write: the proposal goes, the settings stay.
+      function clearsProposal() {
+        return isMember(resource.data)
+          && resource.data.proposal != null
+          && changedOnly(['proposal'])
+          && request.resource.data.proposal == null;
+      }
+
+      // Ending a joined chat (either member) or cancelling an unjoined link
+      // (its creator) replaces the chat with a bare tombstone in one write.
+      // Without `members` nobody can read what is left, the id can never be
+      // created again, and a link to it reads as ended. The `cleanUpEnded`
+      // function then deletes the messages and both titles; TTL is the
+      // backstop for messages.
+      function ends() {
+        return (
+            (resource.data.status == 'JOINED' && isMember(resource.data))
+            || (resource.data.status == 'OPEN'
+                && resource.data.creatorUid == request.auth.uid))
+          && request.resource.data.keys().hasOnly(['status', 'endedAt'])
+          && request.resource.data.keys().hasAll(['status', 'endedAt'])
+          && request.resource.data.status == 'ENDED'
+          && request.resource.data.endedAt == request.time;
+      }
+
+      match /messages/{messageId} {
+        function chat() {
+          return get(chatPath(chatId)).data;
+        }
+
+        // Expired, or pushed past its count limit by later messages, is
+        // unreadable even before anything deletes it, which is why every query
+        // has to filter on both `expiresAt` and `dropsAtSeq`.
+        allow read: if signedIn()
+          && isMember(chat())
+          && resource.data.expiresAt > request.time
+          && resource.data.dropsAtSeq > chat().lastSeq;
+
+        // The other half of sending; see `sends()` above. `expiresAt` is
+        // provisional here, since a client cannot name the server's clock: it
+        // must fall in the later half of the look-back (so a device clock off
+        // by up to a quarter of it still lands inside), and clients then settle
+        // it to the exact value. With look-back off it is exactly forever.
+        allow create: if signedIn()
+          && isMember(chat())
+          && chat().status == 'JOINED'
+          && chat().proposal == null
+          && chat().lastSenderUid != request.auth.uid
+          && getAfter(chatPath(chatId)).data.lastSenderUid == request.auth.uid
+          && getAfter(chatPath(chatId)).data.lastMessageId == messageId
+          && request.resource.data.keys().hasOnly([
+               'senderUid', 'text', 'sentAt', 'expiresAt', 'openedAt',
+               'lookBackSeconds', 'viewSeconds', 'maxVolleys', 'seq', 'dropsAtSeq'])
+          && request.resource.data.keys().hasAll([
+               'senderUid', 'text', 'sentAt', 'expiresAt', 'openedAt',
+               'lookBackSeconds', 'viewSeconds', 'maxVolleys', 'seq', 'dropsAtSeq'])
+          && request.resource.data.senderUid == request.auth.uid
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 2000
+          && request.resource.data.sentAt == request.time
+          && request.resource.data.openedAt == null
+          && request.resource.data.lookBackSeconds == chat().lookBackSeconds
+          && request.resource.data.viewSeconds == chat().viewSeconds
+          && request.resource.data.maxVolleys == chat().maxVolleys
+          && request.resource.data.seq == chat().lastSeq + 1
+          && request.resource.data.seq == getAfter(chatPath(chatId)).data.lastSeq
+          && request.resource.data.dropsAtSeq == (chat().maxVolleys == 0
+               ? neverDrops()
+               : request.resource.data.seq + chat().maxVolleys)
+          && request.resource.data.expiresAt is timestamp
+          && (chat().lookBackSeconds == 0
+               ? request.resource.data.expiresAt == forever()
+               : (request.resource.data.expiresAt
+                    >= request.time + duration.value(int(chat().lookBackSeconds / 2), 's')
+                  && request.resource.data.expiresAt
+                    <= request.time + duration.value(chat().lookBackSeconds, 's')));
+
+        allow update: if signedIn()
+          && isMember(chat())
+          && (stampsOpened() || settles());
+
+        // An expired message, or one past its count limit (`getAfter`, so the
+        // send that pushes it out may delete it in the same batch). A missing
+        // one too, so two clients cleaning up at once don't fail each other.
+        // An ended chat's messages are the `cleanUpEnded` function's to delete.
+        allow delete: if signedIn()
+          && (resource == null
+              || (isMember(chat())
+                  && (resource.data.expiresAt <= request.time
+                      || resource.data.dropsAtSeq <= getAfter(chatPath(chatId)).data.lastSeq)));
+
+        // The recipient's first open, once, at the server's time, while the
+        // message is still readable, and with its unseen record removed in
+        // the same batch (see `opens()`). With a time to view, the same write
+        // brings `expiresAt` within it, mirroring the send window: no later
+        // than the exact due time, and no earlier than half the time to view
+        // from now (or the look-back's end, if that comes first), so the view
+        // clock holds even if neither client settles it and the recipient
+        // can't cut the message short. Without one, `expiresAt` stays.
+        function stampsOpened() {
+          let next = request.resource.data;
+          let byHalfView = request.time
+            + duration.value(int(resource.data.viewSeconds / 2), 's');
+          let byLookBack = dueAt(resource.data);
+          let earliest = byHalfView < byLookBack ? byHalfView : byLookBack;
+          return chat().status == 'JOINED'
+            && request.auth.uid != resource.data.senderUid
+            && resource.data.openedAt == null
+            && resource.data.expiresAt > request.time
+            && resource.data.dropsAtSeq > chat().lastSeq
+            && messageId in chat().unseen
+            && !(messageId in getAfter(chatPath(chatId)).data.unseen)
+            && changedOnly(['openedAt', 'expiresAt'])
+            && next.openedAt == request.time
+            && (resource.data.viewSeconds == 0
+                 ? next.expiresAt == resource.data.expiresAt
+                 : (next.expiresAt is timestamp
+                    && next.expiresAt >= earliest
+                    && next.expiresAt <= dueAt(next)));
+        }
+
+        // Sets `expiresAt` to exactly what the stored times make it. Either
+        // member may, and both clients do, without reading the message: a
+        // provisional expiry that already passed is corrected while the true
+        // due time is still ahead. It only ever writes the exact due time, so
+        // it can't extend a message, and nothing revives one truly expired.
+        function settles() {
+          return changedOnly(['expiresAt'])
+            && dueAt(resource.data) > request.time
+            && request.resource.data.expiresAt == dueAt(resource.data);
+        }
+      }
+    }
+
+    // A device's push token, named by itself, which the notification function
+    // reads with the Admin SDK. Only its owner can see or change their own;
+    // signing out or turning notifications off deletes it. The id must look
+    // like an FCM registration token, so a client can't park arbitrary data
+    // here for the function to push to.
+    match /users/{uid}/devices/{token} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+
+      allow create, update: if signedIn()
+        && request.auth.uid == uid
+        && token.matches('^[A-Za-z0-9_:-]{100,400}$')
+        && request.resource.data.keys().hasOnly(['token', 'createdAt'])
+        && request.resource.data.keys().hasAll(['token', 'createdAt'])
+        && request.resource.data.token == token
+        && request.resource.data.createdAt == request.time;
+    }
+
+    // Each member's private name for a chat, and the index their chat list
+    // reads. Nobody else can read it, the other member included.
+    match /users/{uid}/chats/{chatId} {
+      allow read: if signedIn() && request.auth.uid == uid;
+
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['title', 'createdAt'])
+        && request.resource.data.keys().hasAll(['title', 'createdAt'])
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 80
+        && request.resource.data.createdAt == request.time
+        && request.auth.uid in getAfter(chatPath(chatId)).data.members;
+
+      // Renamed by its owner as often as they like; the title is all that changes.
+      allow update: if signedIn()
+        && request.auth.uid == uid
+        && changedOnly(['title'])
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 80;
+
+      // Only your own, at any time. An ending clears the other member's with
+      // the `cleanUpEnded` function.
+      allow delete: if signedIn() && request.auth.uid == uid;
+    }
+  }
+}

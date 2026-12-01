@@ -1,0 +1,842 @@
+<script lang="ts">
+  import { deleteDoc, onSnapshot } from "firebase/firestore";
+  import { BASE_PATH } from "#lib/base.ts";
+  import Button from "#lib/components/button.svelte";
+  import DeadEnd from "#lib/components/dead-end.svelte";
+  import NotConfigured from "#lib/components/not-configured.svelte";
+  import OptionsMenu, {
+    type MenuItem,
+  } from "#lib/components/options-menu.svelte";
+  import SettingsPicker from "#lib/components/settings-picker.svelte";
+  import SettingsPills from "#lib/components/settings-pills.svelte";
+  import Sheet from "#lib/components/sheet.svelte";
+  import SignIn from "#lib/components/sign-in.svelte";
+  import Toast from "#lib/components/toast.svelte";
+  import TurnMark from "#lib/components/turn-mark.svelte";
+  import { FOREVER } from "#lib/expiry.ts";
+  import { configured, db } from "#lib/firebase.ts";
+  import { idFromHash, shareUrl } from "#lib/links.ts";
+  import { type ChatState, watchChat, watchMessages } from "#lib/live.ts";
+  import { session } from "#lib/session.svelte.ts";
+  import {
+    countdown,
+    optionLabel,
+    SETTING_GROUPS,
+    sameSettings,
+  } from "#lib/settings.ts";
+  import { hideSplash } from "#lib/splash.ts";
+  import { canSend, isMissed, missedMessages, turnSide } from "#lib/status.ts";
+  import type { Chat, Message, TimeSettings } from "#lib/types.ts";
+  import {
+    acceptProposal,
+    cancelChat,
+    clearProposal,
+    deleteMessage,
+    droppedBy,
+    endChat,
+    markOpened,
+    needsSettling,
+    proposeSettings,
+    renameTitle,
+    sendMessage,
+    settleExpiry,
+    settleFromUnseen,
+    titleRef,
+  } from "#lib/writes.ts";
+  import { goto } from "$app/navigation";
+
+  let chatId = $state<string | null | undefined>(undefined);
+  let link = $state.raw<ChatState>({ kind: "loading" });
+  let title = $state("");
+  let titleDraft = $state("");
+  let renaming = $state(false);
+  // Messages as last delivered by the server, tagged with the chat and the
+  // `lastSeq` they were queried for, so nothing of another chat or an older
+  // count is ever taken for the current one.
+  let delivered = $state.raw<{
+    chatId: string;
+    lastSeq: number;
+    messages: Message[];
+  } | null>(null);
+  let messagesFailed = $state(false);
+  let now = $state(Date.now());
+  let draft = $state("");
+  let busy = $state(false);
+  let failure = $state("");
+  let proposing = $state(false);
+  let proposed = $state<TimeSettings>({
+    lookBackSeconds: 0,
+    viewSeconds: 0,
+    maxVolleys: 0,
+  });
+  let confirmingEnd = $state(false);
+  let copied = $state(false);
+
+  // Each side effect on a message is attempted once per state of it, so a
+  // refusal (a clock slightly off, a race with the other member) is not
+  // retried every second.
+  const attempted = new Set<string>();
+  const OPEN_ATTEMPTS = 3;
+
+  const chat: Chat | null = $derived(link.kind === "ready" ? link.chat : null);
+  const uid = $derived(session.user?.uid ?? null);
+  const messages: Message[] = $derived(
+    delivered !== null && delivered.chatId === chatId ? delivered.messages : [],
+  );
+  // Whether `messages` is the server's answer for the chat's current count:
+  // until then the empty state would be a guess, and a send would compute
+  // the messages it drops from a stale list.
+  const messagesLoaded = $derived(
+    delivered !== null &&
+      delivered.chatId === chatId &&
+      delivered.lastSeq === (chat?.lastSeq ?? -1),
+  );
+  const visible = $derived(
+    messages.filter(
+      (message) =>
+        message.expiresAt.toMillis() > now &&
+        message.dropsAtSeq > (chat?.lastSeq ?? 0),
+    ),
+  );
+  // Messages and the places where one expired unopened, in the order sent.
+  const timeline = $derived.by(() => {
+    const shown = new Set(visible.map((message) => message.id));
+    const missed = chat === null ? [] : missedMessages(chat, now);
+    return [
+      ...visible.map((message) => ({
+        kind: "message" as const,
+        id: message.id,
+        seq: message.seq,
+        message,
+      })),
+      ...missed
+        .filter((entry) => !shown.has(entry.id))
+        .map((entry) => ({
+          kind: "missed" as const,
+          id: entry.id,
+          seq: entry.seq,
+          senderUid: entry.senderUid,
+        })),
+    ].sort((first, second) => first.seq - second.seq);
+  });
+
+  // Another chat in the same page (a notification tap, back and forward)
+  // starts from nothing, so no state of the previous one carries over.
+  function resetForChat(): void {
+    link = { kind: "loading" };
+    title = "";
+    titleDraft = "";
+    renaming = false;
+    delivered = null;
+    messagesFailed = false;
+    draft = "";
+    failure = "";
+    proposing = false;
+    confirmingEnd = false;
+    copied = false;
+    attempted.clear();
+  }
+
+  $effect(() => {
+    const read = () => {
+      const next = idFromHash(window.location.hash);
+      if (next !== chatId) {
+        resetForChat();
+        chatId = next;
+      }
+    };
+    read();
+    window.addEventListener("hashchange", read);
+    return () => window.removeEventListener("hashchange", read);
+  });
+
+  $effect(() => {
+    const timer = setInterval(() => {
+      now = Date.now();
+    }, 1000);
+    return () => clearInterval(timer);
+  });
+
+  $effect(() => {
+    if (!chatId || !uid) return;
+    link = { kind: "loading" };
+    return watchChat(chatId, (latest) => {
+      link = latest;
+    });
+  });
+
+  $effect(() => {
+    if (!chatId || !uid) return;
+    return onSnapshot(
+      titleRef(db(), uid, chatId),
+      (snapshot) => {
+        title = String(snapshot.data()?.title ?? "");
+      },
+      (error) => console.warn("watch title", error),
+    );
+  });
+
+  $effect(() => {
+    if (
+      session.ready &&
+      (!uid ||
+        chatId === null ||
+        (link.kind !== "loading" && (!joined || messagesLoaded)))
+    ) {
+      requestAnimationFrame(() => hideSplash());
+    }
+  });
+
+  const joined = $derived(chat?.status === "JOINED");
+  const lastSeq = $derived(chat?.lastSeq ?? 0);
+
+  // Re-queried as `lastSeq` moves: the rules refuse a query whose floor is
+  // behind the chat's real count.
+  $effect(() => {
+    if (!chatId || !uid || !joined) return;
+    const watchedId = chatId;
+    const watchedSeq = lastSeq;
+    messagesFailed = false;
+    return watchMessages(
+      watchedId,
+      watchedSeq,
+      (latest, fromServer) => {
+        // A first answer from the local cache may be incomplete; it shows,
+        // but only the server's counts as loaded.
+        if (fromServer || delivered?.chatId !== watchedId) {
+          delivered = {
+            chatId: watchedId,
+            lastSeq: fromServer ? watchedSeq : -1,
+            messages: latest,
+          };
+        } else {
+          delivered = { ...delivered, messages: latest };
+        }
+      },
+      () => {
+        messagesFailed = true;
+      },
+    );
+  });
+
+  // The recipient's first sight of a message starts its time to view, so
+  // only a message actually on a visible screen is stamped.
+  $effect(() => {
+    if (!chatId || !uid || !joined) return;
+    for (const message of visible) {
+      if (
+        message.senderUid !== uid &&
+        message.openedAt === null &&
+        !message.pending &&
+        document.visibilityState === "visible"
+      ) {
+        const openingId = chatId;
+        once(`open:${message.id}`, () => openWithRetries(openingId, message));
+      }
+    }
+  });
+
+  $effect(() => {
+    if (!chatId) return;
+    for (const message of messages) {
+      if (
+        message.expiresAt.toMillis() <= now ||
+        message.dropsAtSeq <= lastSeq
+      ) {
+        once(`delete:${message.id}`, () =>
+          deleteMessage(db(), chatId ?? "", message.id),
+        );
+      } else if (
+        needsSettling(message) &&
+        // The recipient stamps an unopened message first; settling it before
+        // that stamp lands would race it and be refused.
+        !(message.senderUid !== uid && message.openedAt === null)
+      ) {
+        once(`settle:${message.id}:${message.openedAt?.valueOf()}`, () =>
+          settleExpiry(db(), chatId ?? "", message),
+        );
+      }
+    }
+  });
+
+  // An unopened message still due but missing from the server's list had its
+  // provisional expiry pass early (a sender's clock, or a short window); its
+  // unseen record says when it is really due, which either member may set
+  // without reading it.
+  $effect(() => {
+    if (!chatId || !uid || !chat || !messagesLoaded) return;
+    const shown = new Set(messages.map((message) => message.id));
+    for (const [id, entry] of Object.entries(chat.unseen ?? {})) {
+      const sentAt = entry.sentAt;
+      if (
+        sentAt !== null &&
+        !shown.has(id) &&
+        entry.lookBackSeconds > 0 &&
+        !isMissed(entry, chat.lastSeq, now)
+      ) {
+        const settlingId = chatId;
+        once(`settle-unseen:${id}`, () =>
+          settleFromUnseen(db(), settlingId, {
+            id,
+            sentAt,
+            lookBackSeconds: entry.lookBackSeconds,
+          }),
+        );
+      }
+    }
+  });
+
+  // A chat that ended or is gone takes this member's title with it; the
+  // `cleanUpEnded` function does the same, and this covers the moment before.
+  $effect(() => {
+    if (link.kind === "missing" && uid && chatId) {
+      const gone = chatId;
+      once(`forget:${gone}`, () => deleteDoc(titleRef(db(), uid, gone)));
+    }
+  });
+
+  // The opening write carries an expiry from the device clock that the rules
+  // check against the server's, so a refusal from a slightly-off clock or a
+  // slow write is retried with a fresh time, a few times.
+  async function openWithRetries(
+    openingId: string,
+    message: Message,
+  ): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await markOpened(db(), openingId, message);
+        return;
+      } catch (error) {
+        if (attempt >= OPEN_ATTEMPTS || chatId !== openingId) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 1_000 * attempt));
+      }
+    }
+  }
+
+  function once(key: string, work: () => Promise<void>): void {
+    if (attempted.has(key)) return;
+    attempted.add(key);
+    work().catch((error) => console.warn(key, error));
+  }
+
+  async function act(
+    work: () => Promise<unknown>,
+    message: string | ((error: unknown) => string),
+  ): Promise<void> {
+    busy = true;
+    failure = "";
+    try {
+      await work();
+    } catch (error) {
+      const shown = typeof message === "string" ? message : message(error);
+      console.warn(shown, error);
+      failure = shown;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function send(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    if (!chat || !uid || busy || !messagesLoaded || !canSend(chat, uid)) return;
+    const current = chat;
+    const text = draft.trim();
+    if (text === "") return;
+    const dropping = droppedBy(messages, current.lastSeq + 1);
+    await act(async () => {
+      await sendMessage(db(), uid, current, text, dropping);
+      draft = "";
+    }, "Your message wasn't sent. Check your connection and try again.");
+  }
+
+  // Enter always breaks the line; Cmd/Ctrl+Enter sends, like the button. An
+  // Enter that confirms an IME composition is left alone.
+  function composerKey(event: KeyboardEvent): void {
+    if (event.key !== "Enter" || event.isComposing) return;
+    if (event.metaKey || event.ctrlKey) {
+      event.preventDefault();
+      (event.currentTarget as HTMLTextAreaElement).form?.requestSubmit();
+    }
+  }
+
+  function startProposing(current: Chat): void {
+    proposed = {
+      lookBackSeconds: current.lookBackSeconds,
+      viewSeconds: current.viewSeconds,
+      maxVolleys: current.maxVolleys,
+    };
+    proposing = true;
+  }
+
+  async function saveTitle(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    const next = titleDraft.trim();
+    if (!uid || !chatId || next === "") return;
+    const id = chatId;
+    await act(async () => {
+      await renameTitle(db(), uid, id, next);
+      renaming = false;
+    }, "The new name wasn't saved. Try again.");
+  }
+
+  // Rename always; while joined, changing settings (unless a change is
+  // already open) and ending.
+  function menuItems(current: Chat): MenuItem[] {
+    const items: MenuItem[] = [
+      {
+        label: "Rename",
+        onselect: () => {
+          titleDraft = title;
+          renaming = true;
+        },
+      },
+    ];
+    if (current.status === "JOINED") {
+      if (!current.proposal && !proposing) {
+        items.push({
+          label: "Change settings",
+          onselect: () => startProposing(current),
+        });
+      }
+      items.push({
+        label: "End chat",
+        danger: true,
+        onselect: () => {
+          confirmingEnd = true;
+        },
+      });
+    }
+    return items;
+  }
+
+  async function copyLink(url: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(url);
+      copied = true;
+    } catch (error) {
+      console.warn("copy", error);
+    }
+  }
+
+  function timer(message: Message): { text: string; share: number } | null {
+    const secondsLeft = (message.expiresAt.toMillis() - now) / 1000;
+    if (message.openedAt !== null && message.viewSeconds > 0) {
+      return {
+        text: `Gone in ${countdown(secondsLeft)}`,
+        share: Math.min(1, Math.max(0, secondsLeft / message.viewSeconds)),
+      };
+    } else if (message.dropsAtSeq === lastSeq + 1) {
+      return { text: "Goes when the next message is sent", share: -1 };
+    } else if (!message.expiresAt.isEqual(FOREVER) && secondsLeft <= 86_400) {
+      return { text: `Leaves history in ${countdown(secondsLeft)}`, share: -1 };
+    } else {
+      return null;
+    }
+  }
+</script>
+
+{#if !configured()}
+  <NotConfigured />
+  <DeadEnd heading="Chats open here once volley is connected." />
+{:else if chatId === null}
+  <DeadEnd heading="This chat link is incomplete." />
+{:else if !session.ready || chatId === undefined}
+  <p class="text-muted">Loading…</p>
+{:else if !session.user}
+  <Sheet><SignIn /></Sheet>
+{:else if link.kind === "loading"}
+  <p class="text-muted">Loading…</p>
+{:else if link.kind === "missing"}
+  <DeadEnd heading="This chat has ended.">
+    <p>Its messages are deleted and the link no longer works.</p>
+    <a class="font-semibold text-rose" href="{BASE_PATH}/">Go to your chats</a>
+  </DeadEnd>
+{:else if link.kind === "taken"}
+  <DeadEnd heading="This invite is taken.">
+    <p>Someone else already opened it.</p>
+  </DeadEnd>
+{:else if link.kind === "error" || chat === null}
+  <DeadEnd heading="This chat didn't load.">
+    <p>Check your connection and reload the page.</p>
+  </DeadEnd>
+{:else}
+  <div class="flex flex-col gap-3 pt-1">
+    <div class="-ml-2 flex items-center gap-1">
+      <a
+        class="flex size-10 shrink-0 items-center justify-center rounded-full text-muted hover:bg-sunk hover:text-ink"
+        href="{BASE_PATH}/"
+      >
+        <span class="sr-only">All chats</span>
+        <svg
+          viewBox="0 0 24 24"
+          class="size-6"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.25"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M15 5l-7 7 7 7" />
+        </svg>
+      </a>
+      {#if renaming}
+        <form
+          class="flex min-w-0 flex-1 items-center gap-2"
+          onsubmit={saveTitle}
+        >
+          <input
+            class="h-12 min-w-0 flex-1 rounded-2xl border border-line bg-sunk px-4 font-display text-[1.375rem] focus:border-rose focus:outline-none"
+            aria-label="Your name for this chat"
+            maxlength="80"
+            bind:value={titleDraft}
+          >
+          <Button
+            type="submit"
+            variant="ink"
+            class="px-4"
+            disabled={busy || titleDraft.trim() === ""}
+          >
+            Save
+          </Button>
+          <Button
+            variant="quiet"
+            class="px-3"
+            onclick={() => (renaming = false)}
+          >
+            Cancel
+          </Button>
+        </form>
+      {:else}
+        <h1
+          class="min-w-0 flex-1 truncate font-display text-[2rem] leading-tight"
+        >
+          {title || "Chat"}
+        </h1>
+        <OptionsMenu label="Chat options" items={menuItems(chat)} />
+      {/if}
+    </div>
+    <SettingsPills settings={chat} />
+  </div>
+
+  {#if chat.status === "OPEN"}
+    {@const url = shareUrl(window.location.origin, chat.id)}
+    <Sheet class="flex flex-col gap-4">
+      <h2 class="font-display text-[1.5rem] leading-tight">
+        Send this invite link to one person.
+      </h2>
+      <p class="text-muted">
+        The first to open it joins, and after that it only works for the two of
+        you.
+      </p>
+      <input
+        class="h-12 rounded-2xl border border-line bg-sunk px-4 text-sm text-muted"
+        aria-label="Invite link"
+        readonly
+        value={url}
+        onfocus={(event) => event.currentTarget.select()}
+      >
+      <Button wide onclick={() => copyLink(url)}>
+        {copied ? "Copied" : "Copy invite link"}
+      </Button>
+      <Button
+        variant="danger"
+        wide
+        disabled={busy}
+        onclick={() =>
+          act(async () => {
+            await cancelChat(db(), session.user?.uid ?? "", chat.id);
+            await goto(`${BASE_PATH}/`);
+          }, "The invite wasn't cancelled. Try again.")}
+      >
+        Cancel invite
+      </Button>
+    </Sheet>
+  {:else}
+    <ol
+      class="flex flex-1 flex-col justify-end gap-3 py-2"
+      aria-label="Messages"
+    >
+      {#each timeline as item (item.id)}
+        {#if item.kind === "missed"}
+          <li
+            class="flex items-center gap-3 py-1 text-sm text-muted"
+            data-testid="missed"
+          >
+            <span class="h-px flex-1 bg-line"></span>
+            <span class="italic">
+              {item.senderUid === uid
+                ? "Your message expired before they saw it"
+                : "A message expired before you saw it"}
+            </span>
+            <span class="h-px flex-1 bg-line"></span>
+          </li>
+        {:else}
+          {@const message = item.message}
+          {@const mine = message.senderUid === uid}
+          {@const clock = timer(message)}
+          <li class="flex flex-col gap-1 {mine ? "items-end" : "items-start"}">
+            <p
+              class="max-w-[82%] whitespace-pre-wrap break-words rounded-[1.375rem] px-4 py-2.5 text-[1.0625rem] leading-snug {mine
+                ? "rounded-br-md bg-mine text-on-mine"
+                : "rounded-bl-md bg-theirs text-on-theirs shadow-[0_1px_0_var(--color-line)]"}"
+            >
+              {message.text}
+            </p>
+            {#if clock}
+              <span class="flex items-center gap-2 px-1 text-xs text-muted">
+                {#if clock.share >= 0}
+                  <span class="h-1 w-12 overflow-hidden rounded-full bg-line">
+                    <span
+                      class="block h-full rounded-full bg-rose transition-[width] duration-1000 ease-linear"
+                      style:width="{clock.share * 100}%"
+                    ></span>
+                  </span>
+                {/if}
+                {clock.text}
+              </span>
+            {/if}
+          </li>
+        {/if}
+      {:else}
+        <li class="py-8 text-center text-muted">
+          {#if !messagesLoaded}
+            Loading…
+          {:else if chat.lastSeq === 0}
+            No messages yet. Either of you can go first.
+          {:else}
+            Nothing left to read. Earlier messages have disappeared.
+          {/if}
+        </li>
+      {/each}
+    </ol>
+
+    {#if chat.proposal}
+      {@const proposal = chat.proposal}
+      {@const theirs = proposal.byUid !== uid}
+      <Sheet tone="rose" class="flex flex-col gap-3">
+        <h2 class="font-display text-[1.375rem] leading-tight">
+          {theirs
+            ? "They want to change the settings"
+            : "You asked to change the settings"}
+        </h2>
+        <dl class="flex flex-col gap-1">
+          {#each SETTING_GROUPS as group (group.key)}
+            {#if proposal[group.key] !== chat[group.key]}
+              <div
+                class="flex flex-wrap items-baseline justify-between gap-x-4"
+              >
+                <dt class="text-muted">{group.name}</dt>
+                <dd>
+                  <span class="text-muted line-through">
+                    {optionLabel(group.key, chat[group.key])}
+                  </span>
+                  <span class="font-semibold">
+                    {optionLabel(group.key, proposal[group.key])}
+                  </span>
+                </dd>
+              </div>
+            {/if}
+          {/each}
+        </dl>
+        <p class="text-sm text-muted">
+          Nobody can send until {theirs ? "you answer" : "they answer"}.
+        </p>
+        <div class="flex gap-2">
+          {#if theirs}
+            <Button
+              variant="ink"
+              disabled={busy}
+              onclick={() =>
+                act(
+                  () => acceptProposal(db(), chat.id, proposal),
+                  "Your answer wasn't saved. Try again.",
+                )}
+            >
+              Accept
+            </Button>
+            <Button
+              variant="quiet"
+              disabled={busy}
+              onclick={() =>
+                act(
+                  () => clearProposal(db(), chat.id),
+                  "Your answer wasn't saved. Try again.",
+                )}
+            >
+              Decline
+            </Button>
+          {:else}
+            <Button
+              variant="ink"
+              disabled={busy}
+              onclick={() =>
+                act(
+                  () => clearProposal(db(), chat.id),
+                  "Your change wasn't withdrawn. Try again.",
+                )}
+            >
+              Withdraw
+            </Button>
+          {/if}
+        </div>
+      </Sheet>
+    {/if}
+
+    <div class="flex flex-col gap-3">
+      {#if proposing}
+        <Sheet class="flex flex-col gap-5">
+          <h2 class="font-display text-[1.375rem] leading-tight">
+            Change the settings
+          </h2>
+          <SettingsPicker bind:value={proposed} />
+          <p class="text-sm text-muted">
+            Neither of you can send until they answer.
+          </p>
+          <div class="flex gap-2">
+            <Button
+              variant="ink"
+              disabled={busy ||
+                chat.proposal !== null ||
+                sameSettings(proposed, chat)}
+              onclick={() =>
+                act(
+                  async () => {
+                    await proposeSettings(db(), uid ?? "", chat.id, proposed);
+                    proposing = false;
+                  },
+                  // The rules refuse a proposal within a minute of the last;
+                  // the device clock can't say whether that was the reason.
+                  (error) =>
+                    chat.lastProposalAt &&
+                    (error as { code?: string }).code === "permission-denied"
+                      ? "Settings can change once a minute. Try again shortly."
+                      : "Your change wasn't sent. Try again.",
+                )}
+            >
+              Ask them
+            </Button>
+            <Button variant="quiet" onclick={() => (proposing = false)}>
+              Never mind
+            </Button>
+          </div>
+        </Sheet>
+      {/if}
+
+      {#if confirmingEnd}
+        <Sheet class="flex flex-col gap-3">
+          <h2 class="font-display text-[1.375rem] leading-tight">
+            End this chat for both of you?
+          </h2>
+          <p class="text-muted">
+            Every message is deleted and the link stops working. This can't be
+            undone.
+          </p>
+          <div class="flex gap-2">
+            <Button
+              variant="primary"
+              disabled={busy}
+              onclick={() =>
+                act(async () => {
+                  await endChat(db(), uid ?? "", chat.id);
+                  await goto(`${BASE_PATH}/`);
+                }, "The chat wasn't ended. Try again.")}
+            >
+              End chat
+            </Button>
+            <Button variant="quiet" onclick={() => (confirmingEnd = false)}>
+              Keep it
+            </Button>
+          </div>
+        </Sheet>
+      {/if}
+    </div>
+
+    <div
+      class="sticky bottom-0 -mx-4 -mb-10 flex flex-col gap-2 bg-bg px-4 pt-2 pb-4"
+      data-testid="composer"
+    >
+      <Toast
+        class="absolute inset-x-4 bottom-full mb-2"
+        message={failure ||
+          (messagesFailed
+            ? "Messages didn't load. Check that this device's clock is right, then reload."
+            : "")}
+        lasting={failure === "" && messagesFailed}
+        ondismiss={() => {
+          failure = "";
+          messagesFailed = false;
+        }}
+      />
+      <div class="flex items-center gap-2.5">
+        <TurnMark turn={turnSide(chat, uid ?? "")} />
+        <p
+          class="font-display text-[1.125rem] leading-none {canSend(
+            chat,
+            uid ?? "",
+          )
+            ? "text-rose"
+            : "text-muted"}"
+          data-testid="turn"
+        >
+          {#if chat.proposal}
+            Paused for a settings change
+          {:else if chat.lastSenderUid === uid}
+            Sent. Their turn.
+          {:else}
+            Your turn
+          {/if}
+        </p>
+      </div>
+      <form class="flex items-end gap-2" onsubmit={send}>
+        <textarea
+          class="max-h-40 min-h-12 flex-1 resize-none rounded-[1.5rem] border border-line bg-surface px-4 py-3 text-[1.0625rem] leading-snug placeholder:text-faint focus:border-rose focus:outline-none disabled:bg-sunk"
+          aria-label="Message"
+          rows="1"
+          maxlength="2000"
+          placeholder={chat.proposal
+            ? chat.proposal.byUid === uid
+              ? "Waiting for them to answer your change"
+              : "Answer the settings change first"
+            : canSend(chat, uid ?? "")
+              ? "Write your message"
+              : "Wait for their reply"}
+          bind:value={draft}
+          onkeydown={composerKey}
+          disabled={!canSend(chat, uid ?? "") || busy}
+        ></textarea>
+        <button
+          type="submit"
+          class="flex size-12 shrink-0 items-center justify-center rounded-full bg-rose text-on-rose transition-colors hover:bg-rose-ink disabled:bg-line disabled:text-faint"
+          aria-label="Send"
+          disabled={!canSend(chat, uid ?? "") ||
+            busy ||
+            !messagesLoaded ||
+            draft.trim() === ""}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            class="size-5"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.25"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 19V5M5 12l7-7 7 7" />
+          </svg>
+        </button>
+      </form>
+    </div>
+  {/if}
+  {#if chat.status !== "JOINED"}
+    <Toast
+      class="fixed inset-x-4 bottom-6 mx-auto max-w-md"
+      message={failure}
+      ondismiss={() => {
+        failure = "";
+      }}
+    />
+  {/if}
+{/if}

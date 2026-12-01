@@ -1,0 +1,24 @@
+{
+  "private": true,
+  "name": "volley-functions",
+  "version": "0.0.0",
+  "license": "MIT",
+  "description": "Cloud Functions for volley: push notifications when it's your turn or a settings change waits for you.",
+  "main": "lib/index.js",
+  "engines": {
+    "node": "22"
+  },
+  "scripts": {
+    "export": "tsc",
+    "lint": "tsc --noEmit",
+    "test": "firebase emulators:exec --config ../firebase.json --only firestore --project demo-volley-functions 'bun test test'",
+    "deploy": "firebase deploy --only functions"
+  },
+  "dependencies": {
+    "firebase-admin": "^14.5.0",
+    "firebase-functions": "^7.4.0"
+  },
+  "devDependencies": {
+    "typescript": "~7.0.2"
+  }
+}
