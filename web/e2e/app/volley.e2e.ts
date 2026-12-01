@@ -455,3 +455,32 @@ test("switching chats by link shows nothing of the one before", async ({
     nullValue: null,
   });
 });
+
+test("the number field formats as it's typed and backspaces through it", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const field = page.getByLabel("Phone number");
+  await field.pressSequentially("2025550123");
+  await expect(field).toHaveValue("(202) 555-0123");
+
+  // Backspacing over the dash takes the digit before it.
+  await field.press("End");
+  for (let index = 0; index < 4; index += 1) await field.press("ArrowLeft");
+  await field.press("Backspace");
+  await expect(field).toHaveValue("(202) 550-123");
+  await field.pressSequentially("9");
+  await expect(field).toHaveValue("(202) 559-0123");
+
+  // An eleventh digit is refused in words, and sending waits for ten.
+  const send = page.getByRole("button", { name: "Text me a code" });
+  await expect(send).toBeEnabled();
+  await field.press("End");
+  await field.pressSequentially("4");
+  await expect(field).toHaveValue("20255901234");
+  await expect(page.getByRole("alert")).toContainText("more than 10 digits");
+  await expect(send).toBeDisabled();
+  await field.fill("202555");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(send).toBeDisabled();
+});

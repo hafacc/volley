@@ -11,7 +11,7 @@ export function freshNumber(): string {
 /** Sign in through the phone door, reading the code the emulator would have texted. */
 export async function signIn(page: Page, number: string): Promise<void> {
   await page.goto("/");
-  // The country code box starts at +1, which every `freshNumber` uses.
+  // The field takes the number without its +1.
   await page.getByLabel("Phone number").fill(number.slice(2));
   await page.getByRole("button", { name: "Text me a code" }).click();
   let code: string | undefined;

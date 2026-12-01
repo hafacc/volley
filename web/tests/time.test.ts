@@ -11,6 +11,7 @@ import {
   countdown,
   DEFAULT_SETTINGS,
   describeSettings,
+  formatPhone,
   optionLabel,
   phoneNumber,
   shortSetting,
@@ -126,9 +127,16 @@ describe("settings text", () => {
     expect(countdown(200_000)).toBe("2d");
   });
 
-  it("joins a country code and a number typed in any format", () => {
-    expect(phoneNumber("+1", "(202) 555-0123")).toBe("+12025550123");
-    expect(phoneNumber("44", "20 7946 0958")).toBe("+442079460958");
+  it("turns a +1 number typed in any format into E.164", () => {
+    expect(phoneNumber("(202) 555-0123")).toBe("+12025550123");
+  });
+
+  it("formats a +1 number as it is typed", () => {
+    expect(formatPhone("2025550123")).toBe("(202) 555-0123");
+    expect(formatPhone("2025")).toBe("(202) 5");
+    expect(formatPhone("202")).toBe("202");
+    expect(formatPhone("(202) 555-01")).toBe("(202) 555-01");
+    expect(formatPhone("12025550123")).toBe("12025550123");
   });
 });
 

@@ -3,13 +3,13 @@
   import { confirmPhoneCode, PhoneVerifier, sendPhoneCode } from "../auth";
   import { authErrorMessage } from "../auth-errors";
   import { configured } from "../firebase";
-  import { phoneNumber } from "../settings";
+  import { formatPhone, PHONE_DIGITS, phoneNumber } from "../settings";
   import Button from "./button.svelte";
 
   // Phone is the only door: a number, then the texted code. Nothing else about
   // the person is asked or stored.
-  let countryCode = $state("+1");
   let phone = $state("");
+  const phoneDigits = $derived(phone.replace(/\D/g, "").length);
   let code = $state("");
   let pending = $state.raw<ConfirmationResult | null>(null);
   let busy = $state(false);
@@ -18,6 +18,33 @@
   let verifier: PhoneVerifier | null = null;
 
   const live = configured();
+
+  /**
+   * Reformat the number field as it's typed, keeping the caret after the same
+   * digit. A backspace that only took out a space or bracket takes the digit
+   * before it instead, or the formatting would put it straight back.
+   */
+  function takePhone(event: Event & { currentTarget: HTMLInputElement }): void {
+    const field = event.currentTarget;
+    const caret = field.selectionStart ?? field.value.length;
+    let digits = field.value.replace(/\D/g, "");
+    let digitsBefore = field.value.slice(0, caret).replace(/\D/g, "").length;
+    const removedOnlyFormatting =
+      event instanceof InputEvent &&
+      event.inputType === "deleteContentBackward" &&
+      digits === phone.replace(/\D/g, "");
+    if (removedOnlyFormatting && digitsBefore > 0) {
+      digits = digits.slice(0, digitsBefore - 1) + digits.slice(digitsBefore);
+      digitsBefore -= 1;
+    }
+    phone = formatPhone(digits);
+    field.value = phone;
+    let position = 0;
+    for (let seen = 0; seen < digitsBefore; position += 1) {
+      if (/\d/.test(phone[position])) seen += 1;
+    }
+    field.setSelectionRange(position, position);
+  }
 
   // One verifier per form, cleared when the form goes away so a later visit
   // renders its own.
@@ -37,7 +64,7 @@
     busy = true;
     failure = "";
     try {
-      pending = await sendPhoneCode(phoneNumber(countryCode, phone), verifier);
+      pending = await sendPhoneCode(phoneNumber(phone), verifier);
     } catch (error) {
       console.warn("send code", error);
       failure = authErrorMessage(error);
@@ -93,43 +120,41 @@
       <div class="flex flex-col gap-1.5">
         <label class="font-semibold" for="phone-number">Phone number</label>
         <div class="flex gap-2">
-          <input
-            class="h-12 w-[4.5rem] shrink-0 rounded-2xl border border-line bg-sunk px-3 text-center text-[1.0625rem] text-ink focus:border-rose focus:outline-none disabled:opacity-50"
-            aria-label="Country code"
-            type="tel"
-            autocomplete="tel-country-code"
-            maxlength="5"
-            bind:value={countryCode}
-            disabled={!live || busy}
-            required
+          <span
+            class="flex h-12 w-[4.5rem] shrink-0 items-center justify-center rounded-2xl border border-line bg-sunk text-[1.0625rem] text-muted"
+            >+1</span
           >
           <input
             id="phone-number"
             class="h-12 min-w-0 flex-1 rounded-2xl border border-line bg-sunk px-4 text-[1.0625rem] text-ink placeholder:text-faint focus:border-rose focus:outline-none disabled:opacity-50"
             type="tel"
+            inputmode="tel"
             autocomplete="tel-national"
             placeholder="(555) 123-4567"
-            bind:value={phone}
+            value={phone}
+            oninput={takePhone}
             disabled={!live || busy}
             required
           >
         </div>
-        {#if failure}
+        {#if phoneDigits > PHONE_DIGITS}
+          <p class="text-sm font-medium text-danger" role="alert">
+            That's more than {PHONE_DIGITS} digits. Leave out the 1 at the
+            start.
+          </p>
+        {:else if failure}
           <p class="text-sm font-medium text-danger" role="alert">{failure}</p>
         {:else}
           <span class="text-sm text-muted">
-            We text you a code. Your number is never shown to anyone you chat
-            with.
+            US and Canadian numbers only. We text you a code. Your number is
+            never shown to anyone you chat with.
           </span>
         {/if}
       </div>
       <Button
         type="submit"
         wide
-        disabled={!live ||
-          busy ||
-          phone.replace(/\D/g, "") === "" ||
-          countryCode.replace(/\D/g, "") === ""}
+        disabled={!live || busy || phoneDigits !== PHONE_DIGITS}
       >
         {busy ? "Sending code…" : "Text me a code"}
       </Button>
@@ -138,7 +163,7 @@
     <form class="flex flex-col gap-4" onsubmit={verify}>
       <label class="flex flex-col gap-1.5">
         <span class="font-semibold"
-          >Code we texted to {phoneNumber(countryCode, phone)}</span
+          >Code we texted to +1 {formatPhone(phone)}</span
         >
         <div class="flex gap-2">
           <input
