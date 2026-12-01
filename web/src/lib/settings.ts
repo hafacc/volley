@@ -174,10 +174,28 @@ export function roughCountdown(secondsLeft: number): string {
   }
 }
 
+/** Digits in a +1 (US or Canadian) number, after the country code. */
+export const PHONE_DIGITS = 10;
+
+/** The E.164 form of a +1 number typed in any usual format. */
+export function phoneNumber(typed: string): string {
+  return `+1${typed.replace(/\D/g, "")}`;
+}
+
 /**
- * Join a country code and a number, each typed in any usual format, into an
- * E.164 number: everything but digits is dropped from both.
+ * Format a +1 number as it is typed: `(202) 555-0123`. More digits than a
+ * number has come back bare, since they can't be placed.
  */
-export function phoneNumber(countryCode: string, typed: string): string {
-  return `+${countryCode.replace(/\D/g, "")}${typed.replace(/\D/g, "")}`;
+export function formatPhone(typed: string): string {
+  const digits = typed.replace(/\D/g, "");
+  const area = digits.slice(0, 3);
+  const exchange = digits.slice(3, 6);
+  const line = digits.slice(6);
+  if (digits.length > PHONE_DIGITS || digits.length <= 3) {
+    return digits;
+  } else if (digits.length <= 6) {
+    return `(${area}) ${exchange}`;
+  } else {
+    return `(${area}) ${exchange}-${line}`;
+  }
 }

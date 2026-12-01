@@ -141,8 +141,11 @@ logs never see a share link's secret.
   first; then invites nobody has opened, newest first; then ended. Rows read e.g. "Your turn ·
   Unread · gone in 3h"
 
-- **Phone entry** is a country code box (starts at `+1`, editable) and a number field; both drop
-  everything but digits, and the number sent is `+` code digits number digits (`phoneNumber`).
+- **Phone entry** is +1 only: a fixed `+1` beside a number field. The field drops everything but
+  digits and reformats as it's typed (`formatPhone`: `(202) 555-0123`), keeping the caret after
+  the same digit; a backspace over a space, bracket or dash takes the digit before it. "Text me a
+  code" waits for exactly ten digits, and more than ten is an error under the field (no leading 1
+  is stripped). The number sent is `+1` and the digits (`phoneNumber`).
 
 - **Reads of expired or dropped messages are refused** (`expiresAt > request.time` and
   `dropsAtSeq > chat.lastSeq` in the read rule), so every query must filter on both. The

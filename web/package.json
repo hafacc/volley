@@ -1,28 +1,6 @@
 {
-  "private": true,
   "name": "volley-web",
   "version": "0.0.0",
-  "license": "MIT",
-  "type": "module",
-  "engines": {
-    "bun": ">=1.4.0"
-  },
-  "imports": {
-    "#lib": "./src/lib",
-    "#lib/*": "./src/lib/*"
-  },
-  "scripts": {
-    "prepare": "svelte-kit sync",
-    "dev": "vite dev",
-    "dev:emulated": "firebase emulators:exec --config ../firebase.json --only auth,firestore --project demo-volley 'VITE_EMULATORS=1 vite dev --port 3001 --strictPort --bypass-lock'",
-    "export": "vite build",
-    "fmt": "biome check --write",
-    "lint": "svelte-kit sync && svelte-check --fail-on-warnings && biome check",
-    "test": "bun test tests/time.test.ts tests/auth-errors.test.ts",
-    "rules": "firebase emulators:exec --config ../firebase.json --only firestore --project demo-volley-rules 'bun test tests/rules.test.ts'",
-    "e2e": "playwright test -c e2e/playwright.config.ts",
-    "screens": "vite build && playwright test -c e2e/screens.config.ts"
-  },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",
     "@firebase/rules-unit-testing": "^6.0.0",
@@ -41,5 +19,27 @@
     "tailwindcss": "^4.3.3",
     "typescript": "~6.0.3",
     "vite": "^8.3.5"
-  }
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "imports": {
+    "#lib": "./src/lib",
+    "#lib/*": "./src/lib/*"
+  },
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "prepare": "svelte-kit sync",
+    "dev": "vite dev",
+    "dev:emulated": "firebase emulators:exec --config ../firebase.json --only auth,firestore --project demo-volley 'VITE_EMULATORS=1 vite dev --port 3001 --strictPort --bypass-lock'",
+    "export": "vite build",
+    "fmt": "biome check --write",
+    "lint": "svelte-kit sync && svelte-check --fail-on-warnings && biome check",
+    "test": "bun test tests/time.test.ts tests/auth-errors.test.ts",
+    "rules": "firebase emulators:exec --config ../firebase.json --only firestore --project demo-volley-rules 'bun test tests/rules.test.ts'",
+    "e2e": "playwright test -c e2e/playwright.config.ts",
+    "screens": "vite build && playwright test -c e2e/screens.config.ts"
+  },
+  "type": "module"
 }
