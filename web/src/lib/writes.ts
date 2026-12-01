@@ -7,6 +7,7 @@ import {
   doc,
   type Firestore,
   getDoc,
+  getDocFromServer,
   type Query,
   query,
   serverTimestamp,
@@ -188,6 +189,8 @@ export function droppedBy(
  * Send a message and pass the turn, in one batch: the rules require both
  * halves together. Messages the send pushes past their count limit
  * (`dropping`) are deleted in the same batch. Returns the new message's id.
+ * A batch the SDK resends after a dropped connection is refused if the first
+ * attempt landed, so a failure counts as sent when the server has the message.
  */
 export async function sendMessage(
   database: Firestore,
@@ -233,7 +236,12 @@ export async function sendMessage(
   for (const dropped of dropping) {
     batch.delete(messageRef(database, chat.id, dropped));
   }
-  await batch.commit();
+  try {
+    await batch.commit();
+  } catch (error) {
+    const landed = await getDocFromServer(message).catch(() => null);
+    if (landed?.get("senderUid") !== uid) throw error;
+  }
   return message.id;
 }
 

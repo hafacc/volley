@@ -97,6 +97,10 @@
   // retried every second.
   const attempted = new Set<string>();
   const OPEN_ATTEMPTS = 3;
+  // Opens still being written or retried. A reply waits for them: it may
+  // drop the message it answers, after which the open is refused and the
+  // message reads as missed though it was read.
+  const opening = new Set<Promise<void>>();
 
   const chat: Chat | null = $derived(link.kind === "ready" ? link.chat : null);
   const uid = $derived(session.user?.uid ?? null);
@@ -329,7 +333,11 @@
         document.visibilityState === "visible"
       ) {
         const openingId = chatId;
-        once(`open:${message.id}`, () => openWithRetries(openingId, message));
+        once(`open:${message.id}`, () => {
+          const open = openWithRetries(openingId, message);
+          opening.add(open);
+          return open.finally(() => opening.delete(open));
+        });
       }
     }
   });
@@ -437,14 +445,26 @@
   async function send(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     if (!chat || !uid || busy || !messagesLoaded || !canSend(chat, uid)) return;
-    const current = chat;
-    const text = draft.trim();
-    if (text === "") return;
-    const dropping = droppedBy(messages, current.lastSeq + 1);
+    if (draft.trim() === "") return;
+    const sender = uid;
     pinned = true;
     toBottom();
     await act(async () => {
-      await sendMessage(db(), uid, current, text, dropping);
+      await Promise.allSettled(opening);
+      // Read after the wait, which a settings change or a new count may
+      // have outlasted.
+      const current = chat;
+      const text = draft.trim();
+      if (
+        !current ||
+        !messagesLoaded ||
+        !canSend(current, sender) ||
+        text === ""
+      ) {
+        return;
+      }
+      const dropping = droppedBy(messages, current.lastSeq + 1);
+      await sendMessage(db(), sender, current, text, dropping);
       draft = "";
     }, "Your message wasn't sent. Check your connection and try again.");
   }

@@ -207,7 +207,10 @@ logs never see a share link's secret.
 
 - **Sending first is a race.** Before anyone has sent, both members may send; the second batch to
   land is refused (its `lastSeq` is stale), its text stays in the composer and the screen says it
-  wasn't sent.
+  wasn't sent. A send that fails is checked against the server first (`getDocFromServer`): a batch
+  the SDK resends after a dropped connection is refused when the first attempt landed, and that
+  counts as sent. A reply also waits for this screen's opens still in flight, since it may drop
+  the message it answers, after which the open is refused and the message reads as missed.
 
 - **Push notifications** (`functions/src/index.ts`, `notifyTurn`): a v2 Firestore trigger on chat
   updates. A step in `lastSeq` tells the other member "Your turn"; a proposal appearing tells the
