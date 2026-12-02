@@ -20,6 +20,22 @@ export const INVITE_SHARE = {
   title: "Chat with me on volley",
   text: "Let's take turns on volley: one message each.",
 } as const;
+
+/** The share sheet's words for an invite, naming its sender when they gave a name. */
+export function inviteShare(inviterName: string): {
+  title: string;
+  text: string;
+} {
+  const name = inviterName.trim();
+  if (name === "") {
+    return INVITE_SHARE;
+  } else {
+    return {
+      title: `${name} invited you to volley`,
+      text: `${name} invited you to chat on volley: one message each, back and forth.`,
+    };
+  }
+}
 /** The link-preview image, 1200 by 630. */
 export const OG_IMAGE = {
   url: `${SITE_URL}/og.png`,

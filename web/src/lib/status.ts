@@ -2,13 +2,20 @@ import { dueAt, FOREVER } from "./expiry";
 import { roughCountdown } from "./settings";
 import type { Chat, Unseen } from "./types";
 
-/** Whether this member may send right now: joined, no proposal pending, and their turn. */
+/**
+ * Whether this member may send right now: joined, no proposal pending, and
+ * their turn; or the creator writing the first message of an open invite.
+ */
 export function canSend(chat: Chat, uid: string): boolean {
-  return (
-    chat.status === "JOINED" &&
-    chat.proposal === null &&
-    chat.lastSenderUid !== uid
-  );
+  if (chat.status === "OPEN") {
+    return chat.creatorUid === uid && chat.lastSeq === 0;
+  } else {
+    return (
+      chat.status === "JOINED" &&
+      chat.proposal === null &&
+      chat.lastSenderUid !== uid
+    );
+  }
 }
 
 /** Whose move it is for this member: theirs to send, the other's, paused by a proposal, or nobody's. */
@@ -139,7 +146,13 @@ export function listGroup(
 /** One line on where a chat stands for this member, as the chat list shows it. */
 export function statusLine(chat: Chat, uid: string, nowMillis: number): string {
   if (chat.status === "OPEN") {
-    return "Invite sent, not opened yet";
+    if (chat.lastSeq === 0) {
+      return "Invite sent, not opened yet";
+    } else if (missedMessages(chat, nowMillis).length > 0) {
+      return "Invite sent, not opened yet · Your message expired";
+    } else {
+      return "Invite sent with your message, not opened yet";
+    }
   } else if (chat.status === "ENDED") {
     return "Ended";
   } else {

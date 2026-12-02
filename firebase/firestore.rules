@@ -50,6 +50,11 @@ service cloud.firestore {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
     }
 
+    // The name an inviter shows on their invite: optional, trimmed, short.
+    function inviterNameOk(name) {
+      return name is string && name.size() <= 40 && name == name.trim();
+    }
+
     function isMember(chat) {
       return request.auth.uid in chat.members;
     }
@@ -68,16 +73,17 @@ service cloud.firestore {
     }
 
     match /chats/{chatId} {
-      // The id is the share link's secret, so knowing it is what lets a
-      // stranger see an OPEN chat's settings. Once joined, only its two members
-      // can, which is how a third visitor learns the link is taken. A missing
-      // chat reads as missing and an ended one as its bare tombstone (see
-      // `ends()`), so the link page can tell "gone" from "taken".
-      allow get: if signedIn()
-        && (resource == null
-            || resource.data.status == 'ENDED'
-            || isMember(resource.data)
-            || resource.data.status == 'OPEN');
+      // The id is the share link's secret, so knowing it is what lets anyone
+      // holding the link, signed in or not, see an OPEN chat: its settings,
+      // the inviter's name and whether they wrote first, never a message.
+      // Once joined, only its two members can, which is how a third visitor
+      // learns the link is taken. A missing chat reads as missing and an
+      // ended one as its bare tombstone (see `ends()`), so the link page can
+      // tell "gone" from "taken" before sign-in too.
+      allow get: if resource == null
+        || resource.data.status == 'ENDED'
+        || resource.data.status == 'OPEN'
+        || (signedIn() && isMember(resource.data));
 
       allow list: if signedIn() && isMember(resource.data);
 
@@ -89,12 +95,14 @@ service cloud.firestore {
              'creatorUid', 'joinerUid', 'members', 'status', 'lookBackSeconds',
              'viewSeconds', 'maxVolleys', 'lastSenderUid', 'lastMessageId',
              'lastSentAt', 'lastSeq', 'unseen', 'seen', 'proposal',
-             'lastProposalAt', 'createdAt', 'joinedAt'])
+             'lastProposalAt', 'createdAt', 'joinedAt', 'inviterName'])
         && request.resource.data.keys().hasAll([
              'creatorUid', 'joinerUid', 'members', 'status', 'lookBackSeconds',
              'viewSeconds', 'maxVolleys', 'lastSenderUid', 'lastMessageId',
              'lastSentAt', 'lastSeq', 'unseen', 'seen', 'proposal',
              'lastProposalAt', 'createdAt', 'joinedAt'])
+        // Optional, so a client from before invites had names can still create.
+        && inviterNameOk(request.resource.data.get('inviterName', ''))
         && request.resource.data.creatorUid == request.auth.uid
         && request.resource.data.joinerUid == null
         && request.resource.data.members == [request.auth.uid]
@@ -115,7 +123,7 @@ service cloud.firestore {
         && existsAfter(titlePath(request.auth.uid, chatId));
 
       allow update: if signedIn()
-        && (joins() || sends() || opens() || proposes()
+        && (joins() || editsInvite() || sends() || opens() || proposes()
             || accepts() || clearsProposal() || ends());
 
       // Never deleted: an ended or cancelled chat stays as a tombstone, so its
@@ -123,16 +131,39 @@ service cloud.firestore {
       allow delete: if false;
 
       // The first other person through the link, once: OPEN is the only state
-      // this leaves from, and nothing returns to it.
+      // this leaves from, and nothing returns to it. The inviter's name goes
+      // in the same write, so no name outlives the invite. The client writes
+      // the settings it showed too, so a change by the creator in between
+      // reads as a change here and is refused.
       function joins() {
         return resource.data.status == 'OPEN'
           && request.auth.uid != resource.data.creatorUid
-          && changedOnly(['joinerUid', 'members', 'status', 'joinedAt'])
+          && changedOnly(['joinerUid', 'members', 'status', 'joinedAt', 'inviterName'])
+          // A client from before invites had names leaves it in place; that
+          // join passes, name and all, rather than being refused.
+          && (!('inviterName' in request.resource.data)
+              || request.resource.data.inviterName == resource.data.get('inviterName', null))
           && request.resource.data.joinerUid == request.auth.uid
           && request.resource.data.members == [resource.data.creatorUid, request.auth.uid]
           && request.resource.data.status == 'JOINED'
           && request.resource.data.joinedAt == request.time
           && existsAfter(titlePath(request.auth.uid, chatId));
+      }
+
+      // The creator changing an unjoined invite's name, or its settings
+      // before the first message, applied at once since nobody else has
+      // agreed to anything yet. Once a message went out under the settings,
+      // a change is a proposal (`proposes()`) the joiner answers.
+      function editsInvite() {
+        return resource.data.status == 'OPEN'
+          && request.auth.uid == resource.data.creatorUid
+          && (resource.data.lastSeq == 0
+              ? changedOnly(['lookBackSeconds', 'viewSeconds', 'maxVolleys', 'inviterName'])
+              : changedOnly(['inviterName']))
+          && lookBackOk(request.resource.data.lookBackSeconds)
+          && viewOk(request.resource.data.viewSeconds)
+          && maxVolleysOk(request.resource.data.maxVolleys)
+          && inviterNameOk(request.resource.data.get('inviterName', ''));
       }
 
       // Half of sending: the turn passes to the other member, the sequence
@@ -150,7 +181,8 @@ service cloud.firestore {
         let seq = resource.data.lastSeq + 1;
         let unseenChange = request.resource.data.unseen.diff(resource.data.unseen);
         return isMember(resource.data)
-          && resource.data.status == 'JOINED'
+          && (resource.data.status == 'JOINED'
+              || (resource.data.status == 'OPEN' && resource.data.lastSeq == 0))
           && resource.data.proposal == null
           && resource.data.lastSenderUid != request.auth.uid
           && changedOnly(['lastSenderUid', 'lastMessageId', 'lastSentAt', 'lastSeq', 'unseen'])
@@ -204,6 +236,8 @@ service cloud.firestore {
              };
       }
 
+      // Also the creator of an OPEN invite once its first message is out:
+      // the joiner then joins under the current settings and answers it.
       // Either member, at any point in the turn order; it is not a turn. A
       // request needs none pending, and comes at most once a minute per chat,
       // whoever asks: each one pushes to the other member, and
@@ -221,7 +255,8 @@ service cloud.firestore {
         let pending = resource.data.proposal;
         let previous = resource.data.get('lastProposalAt', null);
         return isMember(resource.data)
-          && resource.data.status == 'JOINED'
+          && (resource.data.status == 'JOINED'
+              || (resource.data.status == 'OPEN' && resource.data.lastSeq > 0))
           && proposal.keys().hasOnly(['byUid', 'lookBackSeconds', 'viewSeconds', 'maxVolleys', 'at'])
           && proposal.keys().hasAll(['byUid', 'lookBackSeconds', 'viewSeconds', 'maxVolleys', 'at'])
           && proposal.byUid == request.auth.uid
@@ -291,19 +326,35 @@ service cloud.firestore {
         // Expired, or pushed past its count limit by later messages, is
         // unreadable even before anything deletes it, which is why every query
         // has to filter on both `expiresAt` and `dropsAtSeq`.
-        allow read: if signedIn()
-          && isMember(chat())
-          && resource.data.expiresAt > request.time
-          && resource.data.dropsAtSeq > chat().lastSeq;
+        function readableByMember() {
+          return signedIn()
+            && isMember(chat())
+            && resource.data.expiresAt > request.time
+            && resource.data.dropsAtSeq > chat().lastSeq;
+        }
+
+        allow list: if readableByMember();
+
+        // Also, while the invite is OPEN, the creator's first message, to
+        // anyone holding the link, as the invite page shows it: the same
+        // audience as the OPEN chat itself. Only by id, never by query.
+        allow get: if readableByMember()
+          || (chat().status == 'OPEN'
+              && resource.data.seq == 1
+              && resource.data.senderUid == chat().creatorUid
+              && resource.data.expiresAt > request.time);
 
         // The other half of sending; see `sends()` above. `expiresAt` is
         // provisional here, since a client cannot name the server's clock: it
         // must fall in the later half of the look-back (so a device clock off
         // by up to a quarter of it still lands inside), and clients then settle
         // it to the exact value. With look-back off it is exactly forever.
+        // While the invite is OPEN its creator, the only member, may write the
+        // first message, whose clocks start at send like any other's.
         allow create: if signedIn()
           && isMember(chat())
-          && chat().status == 'JOINED'
+          && (chat().status == 'JOINED'
+              || (chat().status == 'OPEN' && chat().lastSeq == 0))
           && chat().proposal == null
           && chat().lastSenderUid != request.auth.uid
           && getAfter(chatPath(chatId)).data.lastSenderUid == request.auth.uid

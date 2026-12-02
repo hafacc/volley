@@ -5,6 +5,7 @@
   import { BASE_PATH } from "#lib/base.ts";
   import Button from "#lib/components/button.svelte";
   import DeadEnd from "#lib/components/dead-end.svelte";
+  import Field from "#lib/components/field.svelte";
   import NotConfigured from "#lib/components/not-configured.svelte";
   import OptionsMenu, {
     type MenuItem,
@@ -17,6 +18,7 @@
   import TurnMark from "#lib/components/turn-mark.svelte";
   import { FOREVER } from "#lib/expiry.ts";
   import { configured, db } from "#lib/firebase.ts";
+  import { rememberInviterName } from "#lib/inviter-name.ts";
   import { idFromHash, shareUrl } from "#lib/links.ts";
   import { type ChatState, watchChat, watchMessages } from "#lib/live.ts";
   import { rise, soften, unfold } from "#lib/motion.ts";
@@ -29,7 +31,7 @@
     sameSettings,
   } from "#lib/settings.ts";
   import { shell } from "#lib/shell.svelte.ts";
-  import { INVITE_SHARE } from "#lib/site.ts";
+  import { inviteShare } from "#lib/site.ts";
   import { hideSplash } from "#lib/splash.ts";
   import { canSend, isMissed, missedMessages, turnSide } from "#lib/status.ts";
   import type { Chat, Message, Proposal, TimeSettings } from "#lib/types.ts";
@@ -39,7 +41,9 @@
     clearProposal,
     deleteMessage,
     droppedBy,
+    editInvite,
     endChat,
+    INVITER_NAME_MAX,
     markOpened,
     needsSettling,
     proposeSettings,
@@ -73,6 +77,7 @@
   let failure = $state("");
   // The settings sheet, open on one setting when a pill was tapped.
   let editing = $state<{ focus: keyof TimeSettings | null } | null>(null);
+  let inviterDraft = $state("");
   let proposed = $state<TimeSettings>({
     lookBackSeconds: 0,
     viewSeconds: 0,
@@ -272,13 +277,26 @@
       session.ready &&
       (!uid ||
         chatId === null ||
-        (link.kind !== "loading" && (!joined || messagesLoaded)))
+        (link.kind !== "loading" && (!composing || messagesLoaded)))
     ) {
       requestAnimationFrame(() => hideSplash());
     }
   });
 
   const joined = $derived(chat?.status === "JOINED");
+  // Whether this member has the conversation and its composer: joined, or
+  // the creator of an open invite, who may write first.
+  const composing = $derived(
+    joined || (chat?.status === "OPEN" && chat.creatorUid === uid),
+  );
+
+  // Someone else opening an unjoined invite's chat page (its URL shared
+  // instead of the invite link) belongs on the invite, where they can join.
+  $effect(() => {
+    if (chat?.status === "OPEN" && uid && chat.creatorUid !== uid) {
+      goto(`${BASE_PATH}/join/#${chat.id}`, { replace: true });
+    }
+  });
 
   $effect(() => {
     shell.conversation =
@@ -292,7 +310,7 @@
   // Re-queried as `lastSeq` moves: the rules refuse a query whose floor is
   // behind the chat's real count.
   $effect(() => {
-    if (!chatId || !uid || !joined) return;
+    if (!chatId || !uid || !composing) return;
     const watchedId = chatId;
     const watchedSeq = lastSeq;
     // After a reconnect the old query's time floor has passed, and the rules
@@ -324,7 +342,7 @@
   // The recipient's first sight of a message starts its time to view, so
   // only a message actually on a visible screen is stamped.
   $effect(() => {
-    if (!chatId || !uid || !joined) return;
+    if (!chatId || !uid || !composing) return;
     for (const message of visible) {
       if (
         message.senderUid !== uid &&
@@ -488,6 +506,7 @@
   ): void {
     if (editing === null) {
       proposed = settingsOf(current.proposal ?? current);
+      inviterDraft = current.inviterName ?? "";
     }
     editing = { focus };
     if (focus !== null) pinned = false;
@@ -501,10 +520,14 @@
     };
   }
 
-  // What the settings sheet does: ask anew, revise your own pending request,
-  // or answer theirs with something else.
-  function editMode(current: Chat): "propose" | "revise" | "counter" {
-    if (current.proposal === null) {
+  // What the settings sheet does: edit an open invite directly, ask anew,
+  // revise your own pending request, or answer theirs with something else.
+  function editMode(
+    current: Chat,
+  ): "invite" | "propose" | "revise" | "counter" {
+    if (current.status === "OPEN") {
+      return "invite";
+    } else if (current.proposal === null) {
       return "propose";
     } else if (current.proposal.byUid === uid) {
       return "revise";
@@ -524,7 +547,32 @@
     const proposal = current.proposal;
     const id = current.id;
     const me = uid ?? "";
-    if (proposal === null) {
+    if (current.status === "OPEN") {
+      const name = inviterDraft.trim();
+      const renamed = name !== (current.inviterName ?? "");
+      const resettle = askOnJoin(current);
+      return {
+        label: "Save",
+        disabled:
+          current.lastSeq === 0
+            ? sameSettings(proposed, current) && !renamed
+            : resettle === null && !renamed,
+        run: async () => {
+          await editInvite(
+            db(),
+            id,
+            current.lastSeq === 0 ? proposed : current,
+            name,
+          );
+          rememberInviterName(name);
+          if (resettle !== null) await resettle();
+        },
+        failure: (error) =>
+          proposal === null && current.lastProposalAt && refused(error)
+            ? "Settings can change once a minute. Try again shortly."
+            : "The invite wasn't changed. Try again.",
+      };
+    } else if (proposal === null) {
       return {
         label: "Ask them",
         disabled: sameSettings(proposed, current),
@@ -560,6 +608,27 @@
     }
   }
 
+  // Once an invite's first message went out under its settings, a change is
+  // asked of the joiner instead: a new request, a revised one, or withdrawn
+  // when the picker is back at the current settings. Null when unchanged.
+  function askOnJoin(current: Chat): (() => Promise<void>) | null {
+    const proposal = current.proposal;
+    const me = uid ?? "";
+    if (current.lastSeq === 0) {
+      return null;
+    } else if (proposal === null) {
+      return sameSettings(proposed, current)
+        ? null
+        : () => proposeSettings(db(), me, current.id, proposed);
+    } else if (sameSettings(proposed, current)) {
+      return () => clearProposal(db(), current.id);
+    } else if (sameSettings(proposed, proposal)) {
+      return null;
+    } else {
+      return () => replaceProposal(db(), me, current.id, proposed);
+    }
+  }
+
   function refused(error: unknown): boolean {
     return (error as { code?: string }).code === "permission-denied";
   }
@@ -588,8 +657,8 @@
     }, "The new name wasn't saved. Try again.");
   }
 
-  // Rename always; while joined, changing settings (or a pending request)
-  // and ending.
+  // Rename always; editing an open invite; while joined, changing settings
+  // (or a pending request) and ending.
   function menuItems(current: Chat): MenuItem[] {
     const items: MenuItem[] = [
       {
@@ -600,7 +669,12 @@
         },
       },
     ];
-    if (current.status === "JOINED") {
+    if (current.status === "OPEN" && editing === null) {
+      items.push({
+        label: "Edit invite",
+        onselect: () => startEditing(current),
+      });
+    } else if (current.status === "JOINED") {
       if (editing === null) {
         const mode = editMode(current);
         items.push({
@@ -636,13 +710,27 @@
   // The share sheet must open within the tap, so nothing is awaited first.
   async function shareInvite(url: string): Promise<void> {
     try {
-      await navigator.share({ ...INVITE_SHARE, url });
+      await navigator.share({ ...inviteShare(chat?.inviterName ?? ""), url });
     } catch (error) {
       // Closing the sheet is a choice, not a failure.
       if (error instanceof DOMException && error.name === "AbortError") return;
       console.warn("share", error);
       await copyLink(url);
     }
+  }
+
+  // An invite's first message shows on the invite page, and its clock starts
+  // when it's sent, not when they join.
+  function firstMessageHint(current: Chat): string {
+    const shown =
+      "Anyone with the link can read it on the invite until someone joins";
+    const life =
+      current.lookBackSeconds === 0
+        ? `${shown}.`
+        : `${shown}, and it disappears ${optionLabel("lookBackSeconds", current.lookBackSeconds)} after you send it, joined or not.`;
+    return current.viewSeconds === 0
+      ? life
+      : `${life} The ${optionLabel("viewSeconds", current.viewSeconds)} to read starts when they open it in the chat.`;
   }
 
   function timer(message: Message): { text: string; share: number } | null {
@@ -686,6 +774,8 @@
   <DeadEnd heading="This chat didn't load.">
     <p>Check your connection and reload the page.</p>
   </DeadEnd>
+{:else if chat.status === "OPEN" && chat.creatorUid !== uid}
+  <p class="loading text-muted">Opening the invite…</p>
 {:else}
   <div class="flex min-h-0 flex-1 flex-col" in:soften|global>
     <div class="flex shrink-0 flex-col gap-3 pt-3 pb-2">
@@ -717,7 +807,7 @@
             <input
               {@attach (input) => input.focus()}
               class="h-12 min-w-0 flex-1 rounded-2xl border border-line bg-sunk px-4 font-display text-[1.375rem] focus:border-rose focus:outline-none"
-              aria-label="Your name for this chat"
+              aria-label="Name for this chat"
               maxlength="80"
               bind:value={titleDraft}
             >
@@ -749,9 +839,7 @@
       <SettingsPills
         settings={chat}
         requested={chat.proposal}
-        onselect={chat.status === "JOINED"
-          ? (key) => startEditing(chat, key)
-          : undefined}
+        onselect={composing ? (key) => startEditing(chat, key) : undefined}
       />
     </div>
     <div
@@ -795,6 +883,19 @@
                 {copied ? "Copied" : "Copy invite link"}
               </Button>
             {/if}
+            <p class="text-sm text-muted">
+              {chat.inviterName
+                ? `It says it's from ${chat.inviterName}.`
+                : "It doesn't say who it's from."}
+            </p>
+            <Button
+              variant="quiet"
+              wide
+              disabled={editing !== null}
+              onclick={() => startEditing(chat)}
+            >
+              Edit invite
+            </Button>
             <Button
               variant="danger"
               wide
@@ -808,7 +909,8 @@
               Cancel invite
             </Button>
           </Sheet>
-        {:else}
+        {/if}
+        {#if chat.status !== "OPEN" || timeline.length > 0}
           <ol class="flex flex-col gap-3" aria-label="Messages">
             {#each timeline as item (item.id)}
               {#if item.kind === "missed"}
@@ -874,175 +976,192 @@
               </li>
             {/each}
           </ol>
+        {/if}
 
-          {#if chat.proposal && editing === null}
-            {@const proposal = chat.proposal}
-            {@const theirs = proposal.byUid !== uid}
-            {@const replaced =
-              chat.lastProposalAt != null &&
-              proposal.at !== null &&
-              !proposal.at.isEqual(chat.lastProposalAt)}
-            <div transition:unfold>
-              <Sheet tone="rose" class="flex flex-col gap-3">
-                <h2 class="font-display text-[1.375rem] leading-tight">
-                  {theirs
-                    ? replaced
-                      ? "They changed the request"
-                      : "They want to change the settings"
-                    : "You asked to change the settings"}
-                </h2>
-                <dl class="flex flex-col gap-1">
-                  {#each SETTING_GROUPS as group (group.key)}
-                    {#if proposal[group.key] !== chat[group.key]}
-                      <div
-                        class="flex flex-wrap items-baseline justify-between gap-x-4"
-                      >
-                        <dt class="text-muted">{group.name}</dt>
-                        <dd>
-                          <span class="text-muted line-through">
-                            {optionLabel(group.key, chat[group.key])}
-                          </span>
-                          <span class="font-semibold">
-                            {optionLabel(group.key, proposal[group.key])}
-                          </span>
-                        </dd>
-                      </div>
-                    {/if}
-                  {/each}
-                </dl>
-                <p class="text-sm text-muted">
-                  Nobody can send until {theirs ? "you answer" : "they answer"}.
-                </p>
-                <div class="flex flex-wrap gap-2">
-                  {#if theirs}
-                    <Button
-                      variant="ink"
-                      disabled={busy}
-                      onclick={() => accept(chat, proposal)}
+        {#if chat.proposal && editing === null}
+          {@const proposal = chat.proposal}
+          {@const theirs = proposal.byUid !== uid}
+          {@const replaced =
+            chat.lastProposalAt != null &&
+            proposal.at !== null &&
+            !proposal.at.isEqual(chat.lastProposalAt)}
+          <div transition:unfold>
+            <Sheet tone="rose" class="flex flex-col gap-3">
+              <h2 class="font-display text-[1.375rem] leading-tight">
+                {theirs
+                  ? replaced
+                    ? "They changed the request"
+                    : "They want to change the settings"
+                  : "You asked to change the settings"}
+              </h2>
+              <dl class="flex flex-col gap-1">
+                {#each SETTING_GROUPS as group (group.key)}
+                  {#if proposal[group.key] !== chat[group.key]}
+                    <div
+                      class="flex flex-wrap items-baseline justify-between gap-x-4"
                     >
-                      Accept
-                    </Button>
-                    <Button
-                      variant="quiet"
-                      disabled={busy}
-                      onclick={() =>
-                        act(
-                          () => clearProposal(db(), chat.id),
-                          "Your answer wasn't saved. Try again.",
-                        )}
-                    >
-                      Decline
-                    </Button>
-                    <Button
-                      variant="quiet"
-                      disabled={busy}
-                      onclick={() => startEditing(chat)}
-                    >
-                      Suggest something else
-                    </Button>
-                  {:else}
-                    <Button
-                      variant="ink"
-                      disabled={busy}
-                      onclick={() =>
-                        act(
-                          () => clearProposal(db(), chat.id),
-                          "Your change wasn't withdrawn. Try again.",
-                        )}
-                    >
-                      Withdraw
-                    </Button>
-                    <Button
-                      variant="quiet"
-                      disabled={busy}
-                      onclick={() => startEditing(chat)}
-                    >
-                      Change
-                    </Button>
+                      <dt class="text-muted">{group.name}</dt>
+                      <dd>
+                        <span class="text-muted line-through">
+                          {optionLabel(group.key, chat[group.key])}
+                        </span>
+                        <span class="font-semibold">
+                          {optionLabel(group.key, proposal[group.key])}
+                        </span>
+                      </dd>
+                    </div>
                   {/if}
+                {/each}
+              </dl>
+              <p class="text-sm text-muted">
+                {chat.status === "OPEN"
+                  ? "They'll be asked to answer it once they join."
+                  : `Nobody can send until ${theirs ? "you answer" : "they answer"}.`}
+              </p>
+              <div class="flex flex-wrap gap-2">
+                {#if theirs}
+                  <Button
+                    variant="ink"
+                    disabled={busy}
+                    onclick={() => accept(chat, proposal)}
+                  >
+                    Accept
+                  </Button>
+                  <Button
+                    variant="quiet"
+                    disabled={busy}
+                    onclick={() =>
+                      act(
+                        () => clearProposal(db(), chat.id),
+                        "Your answer wasn't saved. Try again.",
+                      )}
+                  >
+                    Decline
+                  </Button>
+                  <Button
+                    variant="quiet"
+                    disabled={busy}
+                    onclick={() => startEditing(chat)}
+                  >
+                    Suggest something else
+                  </Button>
+                {:else}
+                  <Button
+                    variant="ink"
+                    disabled={busy}
+                    onclick={() =>
+                      act(
+                        () => clearProposal(db(), chat.id),
+                        "Your change wasn't withdrawn. Try again.",
+                      )}
+                  >
+                    Withdraw
+                  </Button>
+                  <Button
+                    variant="quiet"
+                    disabled={busy}
+                    onclick={() => startEditing(chat)}
+                  >
+                    Change
+                  </Button>
+                {/if}
+              </div>
+            </Sheet>
+          </div>
+        {/if}
+
+        <div class="flex flex-col gap-3">
+          {#if editing !== null}
+            {@const mode = editMode(chat)}
+            {@const action = editAction(chat)}
+            <div transition:unfold>
+              <Sheet class="flex flex-col gap-5">
+                <h2 class="font-display text-[1.375rem] leading-tight">
+                  {mode === "invite"
+                    ? "Edit the invite"
+                    : mode === "propose"
+                      ? "Change the settings"
+                      : mode === "revise"
+                        ? "Change your request"
+                        : "Suggest something else"}
+                </h2>
+                {#if mode === "invite"}
+                  <Field
+                    label="Your name"
+                    placeholder="Sam"
+                    note="Optional. Shown on the invite so they know it's you."
+                    maxlength={INVITER_NAME_MAX}
+                    bind:value={inviterDraft}
+                  />
+                {/if}
+                <SettingsPicker bind:value={proposed} focus={editing.focus} />
+                <p class="text-sm text-muted">
+                  {mode === "invite"
+                    ? chat.lastSeq === 0
+                      ? "Changes the invite right away, even if they have it open."
+                      : "Your message went out under the current settings, so a change is asked of them once they join."
+                    : mode === "propose"
+                      ? "Sending pauses until they answer."
+                      : mode === "revise"
+                        ? "Your new version replaces the one they see."
+                        : "Your suggestion replaces theirs, and they answer it."}
+                </p>
+                <div class="flex gap-2">
+                  <Button
+                    variant="ink"
+                    disabled={busy || action.disabled}
+                    onclick={() =>
+                      act(async () => {
+                        await action.run();
+                        editing = null;
+                      }, action.failure)}
+                  >
+                    {action.label}
+                  </Button>
+                  <Button variant="quiet" onclick={() => (editing = null)}>
+                    Never mind
+                  </Button>
                 </div>
               </Sheet>
             </div>
           {/if}
 
-          <div class="flex flex-col gap-3">
-            {#if editing !== null}
-              {@const mode = editMode(chat)}
-              {@const action = editAction(chat)}
-              <div transition:unfold>
-                <Sheet class="flex flex-col gap-5">
-                  <h2 class="font-display text-[1.375rem] leading-tight">
-                    {mode === "propose"
-                      ? "Change the settings"
-                      : mode === "revise"
-                        ? "Change your request"
-                        : "Suggest something else"}
-                  </h2>
-                  <SettingsPicker bind:value={proposed} focus={editing.focus} />
-                  <p class="text-sm text-muted">
-                    {mode === "propose"
-                      ? "Sending pauses until they answer."
-                      : mode === "revise"
-                        ? "Your new version replaces the one they see."
-                        : "Your suggestion replaces theirs, and they answer it."}
-                  </p>
-                  <div class="flex gap-2">
-                    <Button
-                      variant="ink"
-                      disabled={busy || action.disabled}
-                      onclick={() =>
-                        act(async () => {
-                          await action.run();
-                          editing = null;
-                        }, action.failure)}
-                    >
-                      {action.label}
-                    </Button>
-                    <Button variant="quiet" onclick={() => (editing = null)}>
-                      Never mind
-                    </Button>
-                  </div>
-                </Sheet>
-              </div>
-            {/if}
-
-            {#if confirmingEnd}
-              <div transition:unfold>
-                <Sheet class="flex flex-col gap-3">
-                  <h2 class="font-display text-[1.375rem] leading-tight">
-                    End this chat for both of you?
-                  </h2>
-                  <p class="text-muted">
-                    Every message is deleted and the link stops working. This
-                    can't be undone.
-                  </p>
-                  <div class="flex gap-2">
-                    <Button
-                      variant="primary"
-                      disabled={busy}
-                      onclick={() =>
-                        act(async () => {
-                          await endChat(db(), uid ?? "", chat.id);
-                          await goto(`${BASE_PATH}/`);
-                        }, "The chat wasn't ended. Try again.")}
-                    >
-                      End chat
-                    </Button>
-                    <Button
-                      variant="quiet"
-                      onclick={() => (confirmingEnd = false)}
-                    >
-                      Keep it
-                    </Button>
-                  </div>
-                </Sheet>
-              </div>
-            {/if}
-          </div>
-        {/if}
+          {#if confirmingEnd}
+            <div transition:unfold>
+              <Sheet class="flex flex-col gap-3">
+                <h2 class="font-display text-[1.375rem] leading-tight">
+                  End this chat for both of you?
+                </h2>
+                <p class="text-muted">
+                  Every message is deleted and the link stops working. This
+                  can't be undone.
+                </p>
+                <div class="flex gap-2">
+                  <Button
+                    variant="primary"
+                    disabled={busy}
+                    onclick={() =>
+                      act(async () => {
+                        await endChat(db(), uid ?? "", chat.id);
+                        await goto(`${BASE_PATH}/`);
+                      }, "The chat wasn't ended. Try again.")}
+                  >
+                    End chat
+                  </Button>
+                  <Button
+                    variant="quiet"
+                    onclick={() => (confirmingEnd = false)}
+                  >
+                    Keep it
+                  </Button>
+                </div>
+              </Sheet>
+            </div>
+          {/if}
+        </div>
       </div>
     </div>
-    {#if chat.status !== "OPEN"}
+    {#if composing}
       <div
         class="composer relative -mx-4 flex shrink-0 flex-col gap-2 bg-bg px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
         data-testid="composer"
@@ -1072,7 +1191,13 @@
           >
             {#key turnSide(chat, uid ?? "")}
               <span in:soften>
-                {#if chat.proposal}
+                {#if chat.status === "OPEN"}
+                  {chat.lastSeq === 0
+                    ? "Write first, if you like"
+                    : missedMessages(chat, now).length > 0
+                      ? "Your message expired before anyone joined."
+                      : "Sent. It shows on the invite."}
+                {:else if chat.proposal}
                   Paused for a settings change
                 {:else if chat.lastSenderUid === uid}
                   Sent. Their turn.
@@ -1083,19 +1208,28 @@
             {/key}
           </p>
         </div>
+        {#if chat.status === "OPEN" && chat.lastSeq === 0}
+          <p class="text-sm text-muted" data-testid="first-hint">
+            {firstMessageHint(chat)}
+          </p>
+        {/if}
         <form class="flex items-end gap-2" onsubmit={send}>
           <textarea
             class="block field-sizing-content max-h-[8.5rem] min-h-12 w-full min-w-0 flex-1 scroll-py-3 resize-none overflow-y-auto overscroll-contain rounded-[1.5rem] border border-line bg-surface py-3 pr-4 pl-5 text-[1.0625rem] leading-[1.375rem] placeholder:text-faint focus:border-rose focus:outline-none disabled:bg-sunk"
             aria-label="Message"
             maxlength="2000"
             enterkeyhint="enter"
-            placeholder={chat.proposal
-              ? chat.proposal.byUid === uid
-                ? "Waiting for them to answer your change"
-                : "Answer the settings change first"
-              : canSend(chat, uid ?? "")
-                ? "Write your message"
-                : "Wait for their reply"}
+            placeholder={chat.status === "OPEN"
+              ? chat.lastSeq === 0
+                ? "Say hi, so they know what this is"
+                : "They reply once they join"
+              : chat.proposal
+                ? chat.proposal.byUid === uid
+                  ? "Waiting for them to answer your change"
+                  : "Answer the settings change first"
+                : canSend(chat, uid ?? "")
+                  ? "Write your message"
+                  : "Wait for their reply"}
             bind:value={draft}
             bind:this={field}
             onkeydown={composerKey}
@@ -1130,7 +1264,7 @@
       </div>
     {/if}
   </div>
-  {#if chat.status !== "JOINED"}
+  {#if !composing}
     <Toast
       class="fixed inset-x-4 bottom-6 mx-auto max-w-md"
       message={failure}

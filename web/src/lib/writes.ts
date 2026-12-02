@@ -104,13 +104,20 @@ export function removeDevice(
   return deleteDoc(deviceRef(database, uid, token));
 }
 
-/** Make a share link's chat, with the creator's private title, in one batch. */
+/** The most characters the inviter's name on an invite may have. */
+export const INVITER_NAME_MAX = 40;
+
+/**
+ * Make a share link's chat, with the creator's private title, in one batch.
+ * `inviterName` is what the invite shows as its sender; blank shows none.
+ */
 export async function createChat(
   database: Firestore,
   uid: string,
   chatId: string,
   title: string,
   settings: TimeSettings,
+  inviterName = "",
 ): Promise<void> {
   const batch = writeBatch(database);
   batch.set(chatRef(database, chatId), {
@@ -131,6 +138,7 @@ export async function createChat(
     lastProposalAt: null,
     createdAt: serverTimestamp(),
     joinedAt: null,
+    inviterName: inviterName.trim(),
   });
   batch.set(titleRef(database, uid, chatId), {
     title,
@@ -139,11 +147,15 @@ export async function createChat(
   await batch.commit();
 }
 
-/** Take an open link's other seat, with the joiner's private title. */
+/**
+ * Take an open link's other seat, with the joiner's private title. The
+ * inviter's name goes, and the settings shown are written back unchanged, so
+ * the rules refuse the join if the creator changed them meanwhile.
+ */
 export async function joinChat(
   database: Firestore,
   uid: string,
-  chat: Pick<Chat, "id" | "creatorUid">,
+  chat: Pick<Chat, "id" | "creatorUid"> & TimeSettings,
   title: string,
 ): Promise<void> {
   const batch = writeBatch(database);
@@ -152,12 +164,49 @@ export async function joinChat(
     members: [chat.creatorUid, uid],
     status: "JOINED",
     joinedAt: serverTimestamp(),
+    inviterName: deleteField(),
+    lookBackSeconds: chat.lookBackSeconds,
+    viewSeconds: chat.viewSeconds,
+    maxVolleys: chat.maxVolleys,
   });
   batch.set(titleRef(database, uid, chat.id), {
     title,
     createdAt: serverTimestamp(),
   });
   await batch.commit();
+}
+
+/** Change an unjoined invite's settings and the name it shows, at once. */
+export function editInvite(
+  database: Firestore,
+  chatId: string,
+  settings: TimeSettings,
+  inviterName: string,
+): Promise<void> {
+  return updateDoc(chatRef(database, chatId), {
+    lookBackSeconds: settings.lookBackSeconds,
+    viewSeconds: settings.viewSeconds,
+    maxVolleys: settings.maxVolleys,
+    inviterName: inviterName.trim(),
+  });
+}
+
+/**
+ * Read an open invite's first message, which the rules let anyone holding
+ * the link see; null when there is none or it can no longer be read.
+ */
+export async function inviteMessage(
+  database: Firestore,
+  chat: Pick<Chat, "id" | "lastMessageId">,
+): Promise<Message | null> {
+  if (chat.lastMessageId === null) {
+    return null;
+  } else {
+    const snapshot = await getDoc(
+      messageRef(database, chat.id, chat.lastMessageId),
+    );
+    return snapshot.exists() ? messageFrom(snapshot) : null;
+  }
 }
 
 /** Withdraw a link nobody has joined yet; it ends the same way a chat does. */
