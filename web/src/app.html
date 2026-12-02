@@ -11,6 +11,7 @@
     >
     <!-- `--color-bg` from app.css, so the browser chrome, the splash and the
          page underneath are one color from the first paint. -->
+    <meta name="color-scheme" content="light dark">
     <meta
       name="theme-color"
       content="#f6eef0"
@@ -26,6 +27,9 @@
          nothing. `+layout.svelte` fades it out once the first real screen is
          ready. Colors mirror the app.css tokens. -->
     <style>
+      html {
+        background: #f6eef0;
+      }
       #splash {
         --splash-bg: #f6eef0;
         --splash-ink: #2a1730;
@@ -101,6 +105,9 @@
         }
       }
       @media (prefers-color-scheme: dark) {
+        html {
+          background: #1b1020;
+        }
         #splash {
           --splash-bg: #1b1020;
           --splash-ink: #f6e9ef;
