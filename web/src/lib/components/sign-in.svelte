@@ -3,6 +3,7 @@
   import { confirmPhoneCode, PhoneVerifier, sendPhoneCode } from "../auth";
   import { authErrorMessage } from "../auth-errors";
   import { configured } from "../firebase";
+  import { soften } from "../motion";
   import { formatPhone, PHONE_DIGITS, phoneNumber } from "../settings";
   import Button from "./button.svelte";
 
@@ -160,7 +161,7 @@
       </Button>
     </form>
   {:else}
-    <form class="flex flex-col gap-4" onsubmit={verify}>
+    <form class="flex flex-col gap-4" onsubmit={verify} in:soften>
       <label class="flex flex-col gap-1.5">
         <span class="font-semibold"
           >Code we texted to +1 {formatPhone(phone)}</span

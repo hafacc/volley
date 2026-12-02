@@ -7,6 +7,7 @@
   import SignIn from "#lib/components/sign-in.svelte";
   import { configured, db } from "#lib/firebase.ts";
   import { chatPath } from "#lib/links.ts";
+  import { unfold } from "#lib/motion.ts";
   import { session } from "#lib/session.svelte.ts";
   import { DEFAULT_SETTINGS } from "#lib/settings.ts";
   import type { TimeSettings } from "#lib/types.ts";
@@ -65,7 +66,9 @@
       Create invite
     </Button>
     {#if failure}
-      <p class="text-sm font-medium text-danger" role="alert">{failure}</p>
+      <p class="text-sm font-medium text-danger" role="alert" transition:unfold>
+        {failure}
+      </p>
     {/if}
   </form>
 </Sheet>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { unfold } from "../motion";
   import {
     checkPush,
     dismissPushBanner,
@@ -24,7 +25,11 @@
   push.status !== "hidden" &&
   push.status !== "on"}
   <!-- A row in the list's own rhythm, sitting directly on top of it. -->
-  <div class="-mx-4 -mb-5 border-b border-line" data-testid="notify-banner">
+  <div
+    class="-mx-4 -mb-5 border-b border-line"
+    data-testid="notify-banner"
+    transition:unfold
+  >
     <div class="flex items-center gap-3 pl-4">
       <svg
         class="size-5 shrink-0 text-rose"
@@ -89,14 +94,18 @@
       </button>
     </div>
     {#if push.status === "install" && showSteps}
-      <p class="pr-4 pb-3 pl-12 text-sm text-muted">
+      <p class="pr-4 pb-3 pl-12 text-sm text-muted" transition:unfold>
         In Safari, tap <span class="font-semibold text-ink">Share</span>, then
         <span class="font-semibold text-ink">Add to Home Screen</span>, and open
         volley from there.
       </p>
     {/if}
     {#if push.failure}
-      <p class="pr-4 pb-3 pl-12 text-sm font-medium text-danger" role="alert">
+      <p
+        class="pr-4 pb-3 pl-12 text-sm font-medium text-danger"
+        role="alert"
+        transition:unfold
+      >
         {push.failure}
       </p>
     {/if}

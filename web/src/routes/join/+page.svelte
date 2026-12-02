@@ -9,6 +9,7 @@
   import { configured, db } from "#lib/firebase.ts";
   import { chatPath, idFromHash } from "#lib/links.ts";
   import { type ChatState, watchChat } from "#lib/live.ts";
+  import { soften, unfold } from "#lib/motion.ts";
   import { session } from "#lib/session.svelte.ts";
   import { optionLabel, SETTING_GROUPS } from "#lib/settings.ts";
   import { joinChat } from "#lib/writes.ts";
@@ -98,47 +99,55 @@
   {#if !configured()}
     <!-- Nothing to load without a backend. -->
   {:else if !session.ready || chatId === undefined}
-    <p class="text-muted">Loading…</p>
+    <p class="loading text-muted">Loading…</p>
   {:else if !session.user}
     <Sheet>
       <p class="mb-4 font-semibold">Sign in with your phone to open it.</p>
       <SignIn />
     </Sheet>
   {:else if link.kind === "loading"}
-    <p class="text-muted">Loading…</p>
+    <p class="loading text-muted">Loading…</p>
   {:else if link.chat.status === "OPEN"}
-    <Sheet>
-      <form class="flex flex-col gap-6" onsubmit={join}>
-        <dl
-          class="flex flex-col divide-y divide-line"
-          aria-label="This chat's settings"
-        >
-          {#each SETTING_GROUPS as group (group.key)}
-            <div
-              class="flex items-baseline justify-between gap-4 py-2.5 first:pt-0"
+    <div in:soften|global>
+      <Sheet>
+        <form class="flex flex-col gap-6" onsubmit={join}>
+          <dl
+            class="flex flex-col divide-y divide-line"
+            aria-label="This chat's settings"
+          >
+            {#each SETTING_GROUPS as group (group.key)}
+              <div
+                class="flex items-baseline justify-between gap-4 py-2.5 first:pt-0"
+              >
+                <dt class="text-muted">{group.name}</dt>
+                <dd class="font-semibold">
+                  {optionLabel(group.key, link.chat[group.key])}
+                </dd>
+              </div>
+            {/each}
+          </dl>
+          <Field
+            label="Your name for this chat"
+            placeholder="Alex from work"
+            maxlength={80}
+            bind:value={title}
+            required
+          />
+          <Button type="submit" wide disabled={busy || title.trim() === ""}>
+            Join chat
+          </Button>
+          {#if failure}
+            <p
+              class="text-sm font-medium text-danger"
+              role="alert"
+              transition:unfold
             >
-              <dt class="text-muted">{group.name}</dt>
-              <dd class="font-semibold">
-                {optionLabel(group.key, link.chat[group.key])}
-              </dd>
-            </div>
-          {/each}
-        </dl>
-        <Field
-          label="Your name for this chat"
-          placeholder="Alex from work"
-          maxlength={80}
-          bind:value={title}
-          required
-        />
-        <Button type="submit" wide disabled={busy || title.trim() === ""}>
-          Join chat
-        </Button>
-        {#if failure}
-          <p class="text-sm font-medium text-danger" role="alert">{failure}</p>
-        {/if}
-      </form>
-    </Sheet>
+              {failure}
+            </p>
+          {/if}
+        </form>
+      </Sheet>
+    </div>
   {:else}
     <p class="text-muted">Opening…</p>
   {/if}

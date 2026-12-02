@@ -2,7 +2,13 @@
 <html lang="en">
   <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <!-- Android Chrome shrinks the layout for the keyboard (iOS ignores
+         this; `lib/viewport.ts` covers it), and `cover` makes the home
+         indicator's inset readable for the composer's padding. -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    >
     <!-- `--color-bg` from app.css, so the browser chrome, the splash and the
          page underneath are one color from the first paint. -->
     <meta

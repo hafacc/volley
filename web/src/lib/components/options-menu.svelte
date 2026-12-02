@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import { scale } from "svelte/transition";
+  import { calm } from "../motion";
 
   /** One choice in the menu. */
   export interface MenuItem {
@@ -99,12 +101,13 @@
   </button>
   {#if open}
     <div
-      class="absolute top-full right-0 z-30 mt-1 flex min-w-48 flex-col rounded-2xl bg-surface py-1.5 shadow-[0_1px_0_var(--color-line),0_16px_40px_-12px_rgba(42,23,48,0.35)]"
+      class="absolute top-full right-0 z-30 mt-1 flex min-w-48 origin-top-right flex-col rounded-2xl bg-surface py-1.5 shadow-[0_1px_0_var(--color-line),0_16px_40px_-12px_rgba(42,23,48,0.35)]"
       role="menu"
       aria-label={label}
       tabindex="-1"
       bind:this={list}
       {onkeydown}
+      transition:scale={{ start: 0.96, opacity: 0, duration: calm(120) }}
     >
       {#each items as item (item.label)}
         <button

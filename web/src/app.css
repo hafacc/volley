@@ -72,6 +72,36 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* The chat screen is a fixed column the size of what's visible (see
+   `lib/viewport.ts`), so the document itself never scrolls or bounces. */
+html.app-shell,
+html.app-shell body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+/* iOS keeps the home indicator's inset while the keyboard covers it. */
+:root[data-keyboard] .composer {
+  padding-bottom: 1rem;
+}
+
+/* A loading note shows only if the wait is long enough to notice. */
+.loading {
+  animation: appear 200ms ease-out 400ms both;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 150ms;
+}
+
 :focus-visible {
   outline: 2px solid var(--color-rose);
   outline-offset: 2px;

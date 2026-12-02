@@ -27,7 +27,11 @@
         : "h-1/4 bg-line",
   );
   const box = $derived(size === "small" ? "h-4 gap-[3px]" : "h-6 gap-1");
-  const bar = $derived(size === "small" ? "w-[3px]" : "w-1");
+  // Bars ease to a new state when the turn changes, never on first paint and
+  // never in a loop; the reduced-motion rule in app.css stills them.
+  const bar = $derived(
+    `${size === "small" ? "w-[3px]" : "w-1"} transition-[height,background-color] duration-500 ease-in-out`,
+  );
 </script>
 
 {#if label}

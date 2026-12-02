@@ -1,5 +1,6 @@
 <script lang="ts">
   import { deleteDoc } from "firebase/firestore";
+  import { flip } from "svelte/animate";
   import { BASE_PATH } from "#lib/base.ts";
   import Button from "#lib/components/button.svelte";
   import NotConfigured from "#lib/components/not-configured.svelte";
@@ -10,6 +11,7 @@
   import { configured, db } from "#lib/firebase.ts";
   import { chatPath } from "#lib/links.ts";
   import { chatOver, watchMyChats, watchMyTitles } from "#lib/live.ts";
+  import { calm, soften } from "#lib/motion.ts";
   import { session } from "#lib/session.svelte.ts";
   import { hideSplash } from "#lib/splash.ts";
   import { compareChats, statusLine, turnSide } from "#lib/status.ts";
@@ -120,7 +122,7 @@
 <!-- The static build holds the signed-out screen, so it reads without
      JavaScript; with it, the splash covers the page until auth answers. -->
 {#if browser && !session.ready}
-  <p class="text-muted">Loading…</p>
+  <p class="loading text-muted">Loading…</p>
 {:else if !session.user}
   <section class="flex flex-col gap-6 pt-4">
     <h1 class="font-display text-[2.5rem] leading-[1.05] tracking-[-0.01em]">
@@ -166,9 +168,9 @@
   </div>
   <NotifyControl uid={session.user.uid} place="banner" />
   {#if titles === null}
-    <p class="text-muted">Loading…</p>
+    <p class="loading text-muted">Loading…</p>
   {:else if rows.length === 0}
-    <div class="flex flex-col gap-4 pt-8">
+    <div class="flex flex-col gap-4 pt-8" in:soften|global>
       <TurnMark turn="none" label="No chats" />
       <h2 class="font-display text-[1.5rem] leading-tight">No chats yet.</h2>
       <p class="text-muted">
@@ -181,10 +183,14 @@
       </div>
     </div>
   {:else}
-    <ul class="-mx-4 flex flex-col" aria-label="Chats">
+    <ul class="-mx-4 flex flex-col" aria-label="Chats" in:soften|global>
       {#each rows as row (row.entry.id)}
         {@const uid = session.user.uid}
-        <li class="border-b border-line last:border-b-0">
+        <li
+          class="border-b border-line last:border-b-0"
+          animate:flip={{ duration: calm(220) }}
+          in:soften
+        >
           <a
             href={chatPath(row.entry.id)}
             class="flex items-center gap-4 px-4 py-4 hover:bg-sunk"
@@ -201,9 +207,9 @@
                 {row.chat ? statusLine(row.chat, uid, nowMillis) : "…"}
               </span>
             </span>
-            {#if row.chat}
-              <TurnMark turn={turnSide(row.chat, uid)} />
-            {/if}
+            <!-- Before its chat loads the row holds a resting mark, so
+                 nothing shifts when it arrives. -->
+            <TurnMark turn={row.chat ? turnSide(row.chat, uid) : "none"} />
           </a>
         </li>
       {/each}
