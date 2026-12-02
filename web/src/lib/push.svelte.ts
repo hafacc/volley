@@ -95,6 +95,29 @@ async function supported(): Promise<boolean> {
   );
 }
 
+/** How long turning on waits for a push token before giving up. */
+const TOKEN_TIMEOUT_MILLIS = 20_000;
+
+/** Settle with `promise`, or reject once `millis` have passed without it. */
+function withTimeout<T>(promise: Promise<T>, millis: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`timed out after ${millis} ms`)),
+      millis,
+    );
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
 async function currentToken(): Promise<string> {
   await navigator.serviceWorker.register(`${BASE_PATH}/sw.js`, {
     scope: `${BASE_PATH}/`,
@@ -153,7 +176,9 @@ export async function turnOnPush(uid: string): Promise<void> {
     } else if (permission !== "granted") {
       push.status = "off";
     } else {
-      const token = await currentToken();
+      // In an installed iPhone app, Firebase's getToken can wait forever
+      // after the push subscription succeeds, which left the button stuck.
+      const token = await withTimeout(currentToken(), TOKEN_TIMEOUT_MILLIS);
       await saveDevice(db(), uid, token);
       writeStored(TOKEN_KEY, token);
       push.status = "on";

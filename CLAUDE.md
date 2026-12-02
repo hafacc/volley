@@ -267,6 +267,8 @@ logs never see a share link's secret.
   says to open Safari.
   Each says the person signs in again in the installed app, which has its own storage. Blocked on
   iOS points at Settings › Notifications.
+  Turning on gives up after 20 s waiting for the token (an installed iPhone app's `getToken` can
+  hang after subscribing) and shows the usual "couldn't be turned on" line.
   Signing out deletes this device's record and its FCM token side by side first, waiting at most
   two seconds (offline the record's delete can't finish),
   then signs out anyway. `VAPID_KEY` in `src/lib/firebase.ts` blank hides it all; the emulators get
