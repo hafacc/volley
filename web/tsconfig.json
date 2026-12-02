@@ -7,5 +7,5 @@
     "types": ["$app/types", "bun", "node"],
     "strict": true
   },
-  "include": ["src", "tests/**/*.ts", "e2e/**/*.ts", "*.ts"]
+  "include": ["src", "tests/**/*.ts", "e2e/**/*.ts", "scripts/**/*.ts", "*.ts"]
 }

@@ -3,6 +3,9 @@ import { BASE_PATH } from "#lib/base.ts";
 // Nothing here is prefixed for us (`start_url`, `scope` and every icon path
 // are taken literally), so a build under a base path adds it itself.
 const MANIFEST = {
+  // A fixed identity, so an installed app stays the same app if `start_url`
+  // ever changes.
+  id: `${BASE_PATH}/`,
   name: "volley",
   short_name: "volley",
   description: "A turn-based chat app for two people.",

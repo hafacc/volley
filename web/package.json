@@ -34,6 +34,7 @@
     "dev": "vite dev",
     "dev:emulated": "firebase emulators:exec --config ../firebase.json --only auth,firestore --project demo-volley 'VITE_EMULATORS=1 vite dev --port 3001 --strictPort --bypass-lock'",
     "export": "vite build",
+    "og": "bun scripts/og-image.ts && oxipng -o max --strip all static/og.png",
     "fmt": "biome check --write",
     "lint": "svelte-kit sync && svelte-check --fail-on-warnings && biome check",
     "test": "bun test tests/time.test.ts tests/auth-errors.test.ts",

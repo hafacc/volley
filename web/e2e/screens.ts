@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join as joinPath } from "node:path";
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import { ageLatestMessage, textedCode } from "./emulators.ts";
-import { freshNumber, signIn } from "./fixtures.ts";
+import { freshNumber, openHome, signIn } from "./fixtures.ts";
 
 /** Where the production build is previewed; see `screens.config.ts`. */
 export const GATED_ORIGIN = "http://localhost:4520";
@@ -120,7 +120,7 @@ test("capture every screen", async ({ browser }) => {
   const carol = await person(browser);
 
   const aliceNumber = freshNumber();
-  await alice.goto("/");
+  await openHome(alice);
   const typed = aliceNumber.slice(2);
   await alice
     .getByLabel("Phone number")

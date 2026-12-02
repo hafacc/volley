@@ -30,6 +30,9 @@ self.addEventListener("push", (event) => {
       tag: chatId || "volley",
       renotify: true,
       icon: new URL("icon-192.png", scope).href,
+      // Android's status bar keeps only this image's alpha; without it,
+      // Chrome draws a stock glyph there.
+      badge: new URL("badge-96.png", scope).href,
       data: { url: new URL(chatId ? `chat/#${chatId}` : "", scope).href },
     }),
   );

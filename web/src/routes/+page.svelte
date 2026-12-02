@@ -9,6 +9,7 @@
   import SignIn from "#lib/components/sign-in.svelte";
   import TurnMark from "#lib/components/turn-mark.svelte";
   import { configured, db } from "#lib/firebase.ts";
+  import { install, promptInstall } from "#lib/install.svelte.ts";
   import { chatPath } from "#lib/links.ts";
   import { chatOver, watchMyChats, watchMyTitles } from "#lib/live.ts";
   import { calm, soften } from "#lib/motion.ts";
@@ -59,10 +60,19 @@
   });
 
   $effect(() => {
-    const ticker = setInterval(() => {
+    const tick = (): void => {
       nowMillis = Date.now();
-    }, 15_000);
-    return () => clearInterval(ticker);
+    };
+    // Timers stall while the page is hidden, so coming back catches up at once.
+    const onVisibility = (): void => {
+      if (document.visibilityState === "visible") tick();
+    };
+    const ticker = setInterval(tick, 15_000);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(ticker);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   });
 
   $effect(() => {
@@ -215,7 +225,18 @@
       {/each}
     </ul>
   {/if}
-  <div class="mt-auto pt-6">
+  <div class="mt-auto flex flex-col gap-3 pt-6">
     <NotifyControl uid={session.user.uid} place="footer" />
+    {#if install.available}
+      <p class="text-center text-sm">
+        <button
+          type="button"
+          class="font-semibold text-muted underline-offset-2 hover:text-ink hover:underline"
+          onclick={promptInstall}
+        >
+          Install volley
+        </button>
+      </p>
+    {/if}
   </div>
 {/if}
