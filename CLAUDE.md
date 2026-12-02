@@ -23,7 +23,8 @@ chats/{chatId}                 { creatorUid, joinerUid (null until joined), memb
                                  seen: null | { messageId, sentAt, openedAt, lookBackSeconds, viewSeconds },
                                                       # the latest first open, copied so the list can tell its expiry
                                  proposal: null | { byUid, lookBackSeconds, viewSeconds, maxVolleys, at },
-                                 lastProposalAt,      # null until the first proposal; one a minute per chat
+                                 lastProposalAt,      # null until the first proposal; one a minute per chat;
+                                                      # a replaced proposal's `at` differs from it
                                  createdAt, joinedAt }
                                  # chatId is the share link's secret (Firestore auto id, 20 random chars)
                                { status: "ENDED", endedAt }   # what an ended or cancelled chat becomes, for good
@@ -164,15 +165,24 @@ logs never see a share link's secret.
   rest are removed by the **TTL policy on `expiresAt`** (see README); TTL typically deletes within
   24 h of expiry, which is fine because reads are already refused.
 
-- **Proposals** (`chat.proposal`) carry no message and don't touch the turn. Either member may
-  propose while none is pending (and only an actual change). While one is pending, the message
-  rule refuses all sends. Accept: only the non-proposer, writing exactly the proposed settings and
-  `proposal: null`; new settings apply to messages sent afterwards because each message copies
-  the settings at send (and the create rule requires the copy to match). Decline and withdraw are
-  the same write (`proposal: null`, settings unchanged), allowed to either member. Each proposal
-  pushes to the other member, so the rules allow one a minute per chat (`lastProposalAt`, which
-  only proposing writes; the app shows "once a minute" when the server refuses a proposal), and the function skips a settings-change push to a member about a chat
-  it pushed about in the last minute.
+- **Proposals** (`chat.proposal`) carry no message and don't touch the turn. One always carries
+  all three settings. Either member may propose while none is pending (and only an actual change).
+  While one is pending, the message rule refuses all sends, and it can be **replaced** in place by
+  a different one (`replaceProposal`): the proposer revising their own, or the other member
+  countering it ("Suggest something else"), which then waits on the first. Accept: only the
+  non-proposer, writing exactly the proposed settings and `proposal: null`, so accepting a version
+  replaced meanwhile is refused (the app says "Their request just changed"); new settings apply
+  to messages sent afterwards because each message copies the settings at send (and the create
+  rule requires the copy to match). Decline and withdraw are the same write (`proposal: null`,
+  settings unchanged), allowed to either member. A new proposal pushes to the other member, so
+  the rules allow one a minute per chat (`lastProposalAt`, which only a new proposal writes; the
+  app shows "once a minute" when the server refuses one). A replacement isn't limited: a revision
+  pushes nothing, and a counter pushes "Suggested different settings" to the first proposer. The
+  function skips a new proposal's push to a member it pushed a new proposal to about that chat in
+  the last minute; a counter always goes, since the chat then waits on its recipient and it only
+  answers their own request. New and replacing proposals share one rule function (`proposes()`), because a refused
+  update evaluates every branch of the update rule and a separate function pushed that past
+  Firestore's limit of 1000 expressions.
 
 - **Ending** (`endChat` in `src/lib/writes.ts`) replaces the chat, in one write, with a bare
   `{ status: "ENDED", endedAt }` tombstone and deletes the ender's own title. The rules allow
@@ -201,7 +211,8 @@ logs never see a share link's secret.
 
 - **Push notifications** (`functions/src/index.ts`, `notifyTurn`): a v2 Firestore trigger on chat
   updates. A step in `lastSeq` tells the other member "Your turn"; a proposal appearing tells the
-  other member "Wants to change the settings"; nothing else notifies, and nothing does once a chat
+  other member "Wants to change the settings", and a counter (the proposer changing hands) tells
+  the first proposer "Suggested different settings"; nothing else notifies, and nothing does once a chat
   isn't JOINED. Tokens go out in multicasts of 500; one failing doesn't stop the rest. The decision
   and the reads (the recipient's own title, their device tokens) live in `notifyChange`
   (`functions/src/notify.ts`) behind a `Sender` seam, so `functions/test` drives it on the Firestore
@@ -276,7 +287,12 @@ to their new heights over half a second (a CSS transition, so never on first pai
 reduced motion); it never loops. Only one raised
 surface (`Sheet`) exists, for forms and decisions; lists sit on the paper with hairline dividers.
 The chat screen's title row is a back button, the title, and an `OptionsMenu` (⋯) for Rename, Change
-settings and End chat that floats below it. Chat-screen errors float in a `Toast` just above the
+settings and End chat that floats below it. Under it the settings show as pills
+(`SettingsPills`); while joined each is a button that opens the settings sheet scrolled to and
+focused on that setting. The sheet starts from the pending request if there is one and reads
+"Change the settings" (Ask them), "Change your request" (Update request) or "Suggest something
+else" (Send instead); picking exactly the current settings or their request turns the button into
+Withdraw request, Decline or Accept. A pill a pending request would change is outlined in rosé. Chat-screen errors float in a `Toast` just above the
 composer (or at the bottom when there is none), dismissible and gone after six seconds, so nothing
 in the conversation moves when one appears. Buttons say "Invite"; "link" names only the URL itself.
 Sign-in failures show in place of the hint under the phone field, in words for each cause

@@ -103,6 +103,27 @@ describe("notifyChange", () => {
     ]);
   });
 
+  it("pushes a counter to the first proposer, and nothing for a revision", async () => {
+    const sender = fakeSender();
+    const asked = { ...joined, proposal: { byUid: "bob" } };
+    const revised = { ...joined, proposal: { byUid: "bob" } };
+    const countered = { ...joined, proposal: { byUid: "alice" } };
+    await notifyChange(database, sender, CHAT, asked, revised);
+    expect(sender.sent).toEqual([]);
+    await notifyChange(database, sender, CHAT, asked, countered);
+    sender.sent[0]?.tokens.sort();
+    expect(sender.sent).toEqual([
+      {
+        tokens: ["dead-token", "phone-token"],
+        payload: {
+          chatId: CHAT,
+          title: "Alice, book club",
+          body: "Suggested different settings",
+        },
+      },
+    ]);
+  });
+
   it("deletes tokens FCM reports as dead", async () => {
     const sent = { ...joined, lastSenderUid: "alice", lastSeq: 1 };
     await notifyChange(database, fakeSender(), CHAT, joined, sent);
@@ -162,6 +183,40 @@ describe("notifyChange", () => {
     const sent = { ...joined, lastSenderUid: "bob", lastSeq: 1 };
     await notifyChange(database, sender, CHAT, joined, sent, start + 62_000);
     expect(sender.sent).toHaveLength(3);
+  });
+
+  it("never holds back a counter, however soon it follows another push", async () => {
+    const sender = fakeSender();
+    const start = 1_800_000_000_000;
+    const aliceAsks = { ...joined, proposal: { byUid: "alice" } };
+    const bobCounters = { ...joined, proposal: { byUid: "bob" } };
+    await notifyChange(database, sender, CHAT, joined, aliceAsks, start);
+    await notifyChange(
+      database,
+      sender,
+      CHAT,
+      aliceAsks,
+      bobCounters,
+      start + 10_000,
+    );
+    await notifyChange(
+      database,
+      sender,
+      CHAT,
+      bobCounters,
+      aliceAsks,
+      start + 20_000,
+    );
+    expect(sender.sent.map((push) => push.payload.body)).toEqual([
+      "Wants to change the settings",
+      "Suggested different settings",
+      "Suggested different settings",
+    ]);
+    expect(sender.sent.map((push) => push.payload.title)).toEqual([
+      "Alice, book club",
+      "Bob from work",
+      "Alice, book club",
+    ]);
   });
 
   it("sends in multicasts of 500 and carries on past one that fails", async () => {

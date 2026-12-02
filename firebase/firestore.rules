@@ -115,8 +115,8 @@ service cloud.firestore {
         && existsAfter(titlePath(request.auth.uid, chatId));
 
       allow update: if signedIn()
-        && (joins() || sends() || opens() || proposes() || accepts()
-            || clearsProposal() || ends());
+        && (joins() || sends() || opens() || proposes()
+            || accepts() || clearsProposal() || ends());
 
       // Never deleted: an ended or cancelled chat stays as a tombstone, so its
       // id can't be created again and reach messages left behind.
@@ -204,19 +204,24 @@ service cloud.firestore {
              };
       }
 
-      // Either member, at any point in the turn order; it is not a turn. At
-      // most one a minute per chat, whoever asks: each one pushes to the other
-      // member, and `lastProposalAt` stays through accepting, declining and
-      // withdrawing. (A chat from before the field existed has none.)
+      // Either member, at any point in the turn order; it is not a turn. A
+      // request needs none pending, and comes at most once a minute per chat,
+      // whoever asks: each one pushes to the other member, and
+      // `lastProposalAt` stays through accepting, declining and withdrawing.
+      // (A chat from before the field existed has none.) A pending request may
+      // be replaced by a different one at any time, by the proposer revising
+      // it or the other member countering it; `lastProposalAt` stays, so a
+      // replaced request is one whose `at` differs from it. Accepting names
+      // the values exactly, so nobody can accept a version they didn't see.
+      // One function for both: a refused update evaluates every branch of the
+      // update rule, and a separate one pushed that past the 1000-expression
+      // limit.
       function proposes() {
         let proposal = request.resource.data.proposal;
+        let pending = resource.data.proposal;
         let previous = resource.data.get('lastProposalAt', null);
         return isMember(resource.data)
           && resource.data.status == 'JOINED'
-          && resource.data.proposal == null
-          && changedOnly(['proposal', 'lastProposalAt'])
-          && request.resource.data.lastProposalAt == request.time
-          && (previous == null || request.time >= previous + duration.value(60, 's'))
           && proposal.keys().hasOnly(['byUid', 'lookBackSeconds', 'viewSeconds', 'maxVolleys', 'at'])
           && proposal.keys().hasAll(['byUid', 'lookBackSeconds', 'viewSeconds', 'maxVolleys', 'at'])
           && proposal.byUid == request.auth.uid
@@ -226,7 +231,15 @@ service cloud.firestore {
           && proposal.at == request.time
           && (proposal.lookBackSeconds != resource.data.lookBackSeconds
               || proposal.viewSeconds != resource.data.viewSeconds
-              || proposal.maxVolleys != resource.data.maxVolleys);
+              || proposal.maxVolleys != resource.data.maxVolleys)
+          && (pending == null
+              ? changedOnly(['proposal', 'lastProposalAt'])
+                && request.resource.data.lastProposalAt == request.time
+                && (previous == null || request.time >= previous + duration.value(60, 's'))
+              : changedOnly(['proposal'])
+                && (proposal.lookBackSeconds != pending.lookBackSeconds
+                    || proposal.viewSeconds != pending.viewSeconds
+                    || proposal.maxVolleys != pending.maxVolleys));
       }
 
       // Only the member who did not propose, and only to exactly what was

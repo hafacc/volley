@@ -37,27 +37,41 @@ export interface Sender {
 /** Most tokens one FCM multicast takes. */
 const MULTICAST_LIMIT = 500;
 
-/** The least time between two settings-change pushes to one member about one chat. */
+/** The least time between two pushes of a new settings request to one member about one chat. */
 export const PROPOSAL_PUSH_GAP_MILLIS = 60_000;
 
 const PROPOSAL_BODY = "Wants to change the settings";
+const COUNTER_BODY = "Suggested different settings";
+
+/** Why a member is pushed: their turn, a new settings request, or a counter to their own request. */
+export type PushKind = "turn" | "proposal" | "counter";
 
 /** Who to notify about a chat change, and what to say, or null for nobody. */
 export function decide(
   before: ChatFields,
   after: ChatFields,
-): { recipientUid: string; body: string } | null {
+): { recipientUid: string; body: string; kind: PushKind } | null {
   const members = after.members ?? [];
   const other = (uid: string | null | undefined) =>
     members.find((member) => member !== uid) ?? null;
+  const proposer = after.proposal?.byUid;
+  const previousProposer = before.proposal?.byUid;
   if (after.status !== "JOINED" || members.length !== 2) {
     return null;
   } else if ((after.lastSeq ?? 0) > (before.lastSeq ?? 0)) {
     const recipientUid = other(after.lastSenderUid);
-    return recipientUid === null ? null : { recipientUid, body: "Your turn" };
-  } else if (!before.proposal && after.proposal) {
-    const recipientUid = other(after.proposal.byUid);
-    return recipientUid === null ? null : { recipientUid, body: PROPOSAL_BODY };
+    return recipientUid === null
+      ? null
+      : { recipientUid, body: "Your turn", kind: "turn" };
+  } else if (after.proposal && proposer !== previousProposer) {
+    // A new request, or a counter that now waits on the other member. A
+    // proposer revising their own request keeps `byUid` and says nothing.
+    const recipientUid = other(proposer);
+    return recipientUid === null
+      ? null
+      : before.proposal
+        ? { recipientUid, body: COUNTER_BODY, kind: "counter" }
+        : { recipientUid, body: PROPOSAL_BODY, kind: "proposal" };
   } else {
     return null;
   }
@@ -67,10 +81,12 @@ export function decide(
  * Notify the member a chat change is waiting on, on every device they turned
  * notifications on for, titled with their own name for the chat. Tokens go
  * out in multicasts of 500, a failed multicast doesn't stop the rest, and
- * tokens the sender reports as dead are deleted. A settings-change push is
+ * tokens the sender reports as dead are deleted. A new settings request is
  * skipped if one went to the same member about the same chat within the last
- * minute (`users/{uid}/pushes/{chatId}`, which no client can reach). Returns
- * the payload sent, or null.
+ * minute (`users/{uid}/pushes/{chatId}`, which no client can reach). A turn
+ * or a counter always goes: the chat then waits on its recipient, and a
+ * counter only answers the recipient's own request. Returns the payload
+ * sent, or null.
  */
 export async function notifyChange(
   database: Firestore,
@@ -96,7 +112,7 @@ export async function notifyChange(
     if (tokens.length === 0) {
       return null;
     } else if (
-      decision.body === PROPOSAL_BODY &&
+      decision.kind === "proposal" &&
       nowMillis - lastProposalPush < PROPOSAL_PUSH_GAP_MILLIS
     ) {
       return null;
@@ -106,7 +122,7 @@ export async function notifyChange(
         title: String(titleSnapshot.get("title") ?? "volley"),
         body: decision.body,
       };
-      if (decision.body === PROPOSAL_BODY) {
+      if (decision.kind === "proposal") {
         await record.set({ proposalAt: nowMillis }, { merge: true });
       }
       const invalid: string[] = [];

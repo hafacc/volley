@@ -256,6 +256,27 @@ export function proposeSettings(
   });
 }
 
+/**
+ * Replace a pending proposal with different settings: the proposer revising
+ * their own, or the other member countering it, which then waits on the first.
+ */
+export function replaceProposal(
+  database: Firestore,
+  uid: string,
+  chatId: string,
+  settings: TimeSettings,
+): Promise<void> {
+  return updateDoc(chatRef(database, chatId), {
+    proposal: {
+      byUid: uid,
+      lookBackSeconds: settings.lookBackSeconds,
+      viewSeconds: settings.viewSeconds,
+      maxVolleys: settings.maxVolleys,
+      at: serverTimestamp(),
+    },
+  });
+}
+
 /** Accept the other member's proposal; it applies to messages sent from now on. */
 export function acceptProposal(
   database: Firestore,
