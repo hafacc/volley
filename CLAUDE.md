@@ -365,7 +365,12 @@ The first paint is a splash written into `src/app.html` (plain CSS, so it shows 
 loads): the wordmark over the two bars trading the tall position, still under reduced motion. It
 lies fixed over the page and fades out (`src/lib/splash.ts`) once auth has answered, or, on the
 chat list and a chat, once their data has arrived, with a six-second cap. Its colors, the
-`theme-color` metas and the manifest's colors match `--color-bg`.
+`theme-color` metas, the inline `html` background in `app.html` and the manifest's colors match
+`--color-bg`. Before even that, an installed iPhone app shows a startup image instead of white: one
+solid PNG per iPhone screen size and scheme (`static/startup/`, listed in
+`src/lib/startup-images.ts`, drawn by `bun run startup-images`, linked by the root layout). iOS
+reads them, and the Home Screen icon (`static/apple-touch-icon.png`, `icon.svg` drawn square and
+opaque), when the app is added, so an existing install keeps what it had.
 
 ## Commands
 
@@ -380,6 +385,7 @@ bun run rules     # Firestore rules suite (tests/rules.test.ts) on the emulator,
 bun run e2e       # Playwright, two/three browser contexts, against `bun dev:emulated` (port 3001)
 bun run export    # static build into out/
 bun run og        # redraws static/og.png in the installed Chrome, then shrinks it (oxipng)
+bun run startup-images  # redraws static/startup/, the iPhone launch images
 bun run screens   # builds, then screenshots every screen and state into $SHOTS_DIR (default e2e/shots/)
 bun dev:emulated  # dev server on :3001 against Auth + Firestore emulators (project demo-volley)
                   # (--bypass-lock, so it runs beside a `bun dev` on :5173)

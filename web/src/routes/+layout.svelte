@@ -21,6 +21,12 @@
     SITE_URL,
   } from "#lib/site.ts";
   import { hideSplash } from "#lib/splash.ts";
+  import {
+    STARTUP_SCHEMES,
+    STARTUP_SCREENS,
+    startupImageMedia,
+    startupImagePath,
+  } from "#lib/startup-images.ts";
   import { trackViewport } from "#lib/viewport.ts";
   import { onNavigate } from "$app/navigation";
   import { page } from "$app/state";
@@ -124,6 +130,16 @@
   <meta name="apple-mobile-web-app-title" content="volley">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <link rel="apple-touch-icon" href="{BASE_PATH}/apple-touch-icon.png">
+  <!-- Otherwise iOS shows white until the first paint. -->
+  {#each STARTUP_SCREENS as screen (screen)}
+    {#each STARTUP_SCHEMES as scheme (scheme)}
+      <link
+        rel="apple-touch-startup-image"
+        media={startupImageMedia(screen, scheme)}
+        href="{BASE_PATH}/{startupImagePath(screen, scheme)}"
+      >
+    {/each}
+  {/each}
 </svelte:head>
 
 <EmulatorBadge />
