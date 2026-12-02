@@ -597,15 +597,13 @@ test("the composer grows to five lines and the newest message stays in view", as
       );
   const long = (label: string) =>
     `${label}\n${"Some words to fill a line. ".repeat(6)}`;
-  // Each reply waits a moment, as a person would, so the open stamp lands
-  // before the send that follows it.
+  // Each reply waits until the message it answers has arrived: before the
+  // first message either may send, so an enabled composer alone would race.
   for (let round = 1; round <= 3; round++) {
     await send(alice, long(`From Alice ${round}`));
-    await expect(composer(bob)).toBeEnabled();
-    await bob.waitForTimeout(1_000);
+    await expect(messages(bob)).toContainText(`From Alice ${round}`);
     await send(bob, long(`From Bob ${round}`));
-    await expect(composer(alice)).toBeEnabled();
-    await alice.waitForTimeout(1_000);
+    await expect(messages(alice)).toContainText(`From Bob ${round}`);
   }
   await expect.poll(() => distanceFromBottom(alice)).toBeLessThan(2);
   await expect.poll(() => distanceFromBottom(bob)).toBeLessThan(2);
