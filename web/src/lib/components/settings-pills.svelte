@@ -22,11 +22,14 @@
   data-testid="settings"
 >
   {#each SETTING_GROUPS as group (group.key)}
-    {@const changing =
-      requested !== null && requested[group.key] !== settings[group.key]}
-    {@const pill = `rounded-full border px-3 py-1 text-[0.8125rem] ${
-      changing ? "border-rose text-ink" : "border-line text-muted"
-    }`}
+    {const changing = $derived(
+      requested !== null && requested[group.key] !== settings[group.key],
+    )}
+    {const pill = $derived(
+      `rounded-full border px-3 py-1 text-[0.8125rem] ${
+        changing ? "border-rose text-ink" : "border-line text-muted"
+      }`,
+    )}
     <li class="flex">
       {#if onselect}
         <button

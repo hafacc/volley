@@ -374,7 +374,7 @@ opaque), when the app is added, so an existing install keeps what it had.
 
 ## Commands
 
-All from `web/`. The emulators need a JRE: `export JAVA_HOME=/opt/homebrew/opt/openjdk@21` and
+All from `web/`. The emulators need JDK 25 or newer: `export JAVA_HOME=/opt/homebrew/opt/openjdk` and
 put `$JAVA_HOME/bin` on `PATH` if `java` isn't found.
 
 ```sh

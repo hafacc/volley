@@ -195,7 +195,7 @@
   {:else}
     <ul class="-mx-4 flex flex-col" aria-label="Chats" in:soften|global>
       {#each rows as row (row.entry.id)}
-        {@const uid = session.user.uid}
+        {const uid = $derived(session.user.uid)}
         <li
           class="border-b border-line last:border-b-0"
           animate:flip={{ duration: calm(220) }}
