@@ -855,7 +855,7 @@
         bind:this={content}
       >
         {#if chat.status === "OPEN"}
-          {@const url = shareUrl(window.location.origin, chat.id)}
+          {const url = $derived(shareUrl(window.location.origin, chat.id))}
           <Sheet class="flex flex-col gap-4">
             <h2 class="font-display text-[1.5rem] leading-tight">
               Send this invite link to one person.
@@ -928,9 +928,9 @@
                   <span class="h-px flex-1 bg-line"></span>
                 </li>
               {:else}
-                {@const message = item.message}
-                {@const mine = message.senderUid === uid}
-                {@const clock = timer(message)}
+                {const message = $derived(item.message)}
+                {const mine = $derived(message.senderUid === uid)}
+                {const clock = $derived(timer(message))}
                 <li
                   class="flex flex-col gap-1 {mine
                     ? "items-end"
@@ -979,12 +979,13 @@
         {/if}
 
         {#if chat.proposal && editing === null}
-          {@const proposal = chat.proposal}
-          {@const theirs = proposal.byUid !== uid}
-          {@const replaced =
+          {const proposal = $derived(chat.proposal)}
+          {const theirs = $derived(proposal.byUid !== uid)}
+          {const replaced = $derived(
             chat.lastProposalAt != null &&
-            proposal.at !== null &&
-            !proposal.at.isEqual(chat.lastProposalAt)}
+              proposal.at !== null &&
+              !proposal.at.isEqual(chat.lastProposalAt),
+          )}
           <div transition:unfold>
             <Sheet tone="rose" class="flex flex-col gap-3">
               <h2 class="font-display text-[1.375rem] leading-tight">
@@ -1072,8 +1073,8 @@
 
         <div class="flex flex-col gap-3">
           {#if editing !== null}
-            {@const mode = editMode(chat)}
-            {@const action = editAction(chat)}
+            {const mode = $derived(editMode(chat))}
+            {const action = $derived(editAction(chat))}
             <div transition:unfold>
               <Sheet class="flex flex-col gap-5">
                 <h2 class="font-display text-[1.375rem] leading-tight">

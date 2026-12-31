@@ -242,11 +242,14 @@
   {:else if !session.ready || chatId === undefined || link.kind === "loading"}
     <p class="loading text-muted">Loading…</p>
   {:else if chat !== null && chat.status === "OPEN"}
-    {@const current = opener?.id === chat.lastMessageId ? opener : null}
-    {@const message =
+    {const current = $derived(
+      opener?.id === chat.lastMessageId ? opener : null,
+    )}
+    {const message = $derived(
       current?.state === "shown" && current.message.expiresAt.toMillis() > now
         ? current.message
-        : null}
+        : null,
+    )}
     <div class="flex flex-col gap-4" in:soften|global>
       {#if chat.lastSeq > 0}
         <section
